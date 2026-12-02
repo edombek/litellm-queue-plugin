@@ -284,3 +284,15 @@ def test_dashboard_serves_live_stats(stack):
     assert row["state"] == "running"
     assert row["key"] == "jwt"
     assert row["session"] == hashlib.sha256(b"sess-42").hexdigest()[:8]
+    assert data["group_by"] == "user"
+    assert row["context"] > 0
+
+    # after completion the request appears in the history table
+    time.sleep(0.5)
+    data = httpx.get(f"http://127.0.0.1:{UI_PORT}/queue/stats", timeout=5).json()
+    h = next(x for x in data["history"] if x["user"] == "dash")
+    assert h["ok"] is True and h["err"] is None
+    assert h["session"] == hashlib.sha256(b"sess-42").hexdigest()[:8]
+    assert h["wait"] is not None and h["work"] > 0
+    assert h["ahead"] is not None and h["busy"]
+    assert h["usage"] and h["usage"]["c"] >= 1

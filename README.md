@@ -9,6 +9,8 @@ Rules (full spec in [docs/AGREEMENTS.md](docs/AGREEMENTS.md), Russian:
 
 - **one queue per model** — scope is configurable (`QUEUE_MODELS` /
   `QUEUE_SKIP_MODELS`); skipped models pass straight through;
+- **the queue groups by user** — or by key / session
+  (`QUEUE_GROUP_BY`, default `user`);
 - **N slots total** (`QUEUE_CAPACITY`) — never more than N simultaneous
   backend requests;
 - **strict FIFO inside a user** — at most one in-flight request per user, so a
@@ -70,9 +72,11 @@ Proxy env:
 | `QUEUE_MODEL_CAPACITY` | — | per-model override, `"name:4,other:1"` |
 | `QUEUE_MODELS` | `*` | model_names to queue (comma-separated) |
 | `QUEUE_SKIP_MODELS` | — | model_names that bypass the queue |
+| `QUEUE_GROUP_BY` | user | queue identity: `user`, `key` or `session` |
 | `QUEUE_MAX_PENDING` | 64 | max queued waiters (per model) |
 | `QUEUE_WAIT_TIMEOUT` | 900 | max wait for a slot, seconds |
 | `QUEUE_UI_PORT` | 4001 | dashboard port (`0` disables it) |
+| `QUEUE_HISTORY_LIMIT` | 100 | dashboard history table size |
 | `JWT_SECRET` | — | HS256 secret for client JWT sign-in |
 | `JWT_ALGORITHM` | HS256 | JWT algorithm |
 | `JWT_ISSUER` / `JWT_AUDIENCE` | — | optional claim checks |
@@ -110,11 +114,17 @@ bytes yet). `503` + `Retry-After: 1` means "queue full / waited too long".
 authentication, strictly view-only:
 
 - summary: slots busy, waiting count;
-- table: running requests first, then waiters **in actual queue order** —
-  position, user, sign-in label (`jwt` / `sk:alias`), session id (SHA-256
-  hash, the real id is not shown), state, elapsed time.
+- live table: running requests first, then waiters **in predicted start
+  order** — position, user, sign-in label (`jwt` / `sk:alias`), session id
+  (SHA-256 hash, the real id is not shown), approximate prompt size
+  (Context, tokens), state, elapsed time; the column matching
+  `QUEUE_GROUP_BY` is highlighted;
+- history table: the last `QUEUE_HISTORY_LIMIT` completed requests —
+  finish time, queue wait, work time, queue situation at arrival (waiters
+  ahead / busy slots), stream flag, backend token usage, result
+  (done / error + message).
 
-No prompts, no tokens, no controls.
+No prompts, no tokens (input text), no controls.
 
 ## Tests
 

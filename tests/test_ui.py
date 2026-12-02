@@ -1,5 +1,7 @@
 """Tests for the read-only dashboard (FastAPI app over the scheduler)."""
 
+import time
+
 import httpx
 import pytest
 
@@ -88,3 +90,26 @@ async def test_waiting_rows_in_predicted_start_order():
                            ("alice", _hash("a2"), 3)]
 
     await asyncio.gather(*tasks)
+
+
+@pytest.mark.asyncio
+async def test_dashboard_history_and_group_mode():
+    sched = FairScheduler(capacity=1)
+    hist = [{"ts": time.time() - 5, "model": "model-a", "user": "vasya",
+             "key": "jwt", "session": "chat-7f", "context": 12345,
+             "wait": 2.5, "seconds": 30.0, "ahead": 2, "busy": "1/1",
+             "stream": True, "usage": {"p": 100, "c": 25},
+             "ok": False, "err": "timeout"}]
+    app = create_app(lambda: {"model-a": sched}, group_by="session",
+                     history_provider=lambda: hist)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://ui") as c:
+        data = (await c.get("/queue/stats")).json()
+        assert data["group_by"] == "session"
+        h = data["history"][0]
+        assert h["session"] == _hash("chat-7f")
+        assert h["age"] >= 5
+        assert (h["ahead"], h["busy"], h["stream"]) == (2, "1/1", True)
+        assert h["usage"] == {"p": 100, "c": 25}
+        assert h["ok"] is False and h["err"] == "timeout"

@@ -4,6 +4,8 @@ per-model capacity overrides."""
 import asyncio
 import importlib
 import os
+import time
+import types
 
 import pytest
 
@@ -23,7 +25,8 @@ def make_handler(monkeypatch):
 
     yield _make
     # restore the canonical module state after reloads
-    for k in ("QUEUE_MODELS", "QUEUE_SKIP_MODELS", "QUEUE_MODEL_CAPACITY"):
+    for k in ("QUEUE_MODELS", "QUEUE_SKIP_MODELS", "QUEUE_MODEL_CAPACITY",
+              "QUEUE_GROUP_BY", "QUEUE_HISTORY_LIMIT"):
         monkeypatch.delenv(k, raising=False)
     mod = importlib.import_module("fair_queue.fair_queue_plugin")
     importlib.reload(mod)
@@ -98,7 +101,7 @@ def test_release_targets_the_model_queue_it_acquired(make_handler):
         # emulate the pre-hook bookkeeping
         rid = "abc123"
         data_a["metadata"]["fair_queue_rid"] = rid
-        h._acquired[rid] = ("u1", 0.0, "model-a")  # ts=0 -> also tests purge-safety
+        h._acquired[rid] = ("u1", 0.0, "model-a", {})  # ts=0 -> purge-safe
         h._release(data_a, None, ok=True)
         assert a.snapshot()["inflight"] == 0
         assert b.snapshot()["inflight"] == 0
@@ -107,3 +110,75 @@ def test_release_targets_the_model_queue_it_acquired(make_handler):
         assert a.snapshot()["inflight"] == 0
 
     asyncio.run(scenario())
+
+
+def _key(uid=None, alias=None, token=None, api_key=None, jwt=False):
+    return types.SimpleNamespace(
+        user_id=uid, key_alias=alias, token=token, api_key=api_key,
+        metadata={"auth_method": "jwt"} if jwt else {},
+    )
+
+
+def test_group_by_default_user(make_handler):
+    h = make_handler()
+    assert h.group_by == "user"
+    k = _key(uid="vasya", token="sk-abc")
+    assert h._group_of(k, {"metadata": {"session_id": "s"}}, "r1") == "vasya"
+    # unknown mode falls back to user
+    assert make_handler(QUEUE_GROUP_BY="banana").group_by == "user"
+
+
+def test_group_by_key(make_handler):
+    h = make_handler(QUEUE_GROUP_BY="key")
+    k1 = _key(uid="vasya", token="sk-abc")
+    k2 = _key(uid="petya", token="sk-abc")  # same credential, different user
+    assert h._group_of(k1, {}, "r1") == h._group_of(k2, {}, "r2")
+    assert h._group_of(k1, {}, "r1").startswith("key:")
+    other = _key(uid="vasya", token="sk-xyz")
+    assert h._group_of(k1, {}, "r1") != h._group_of(other, {}, "r3")
+    # JWT: same user but different tokens -> different groups
+    j1 = _key(uid="vasya", token="jwt1", jwt=True)
+    j2 = _key(uid="vasya", token="jwt2", jwt=True)
+    assert h._group_of(j1, {}, "r4") != h._group_of(j2, {}, "r5")
+
+
+def test_group_by_session(make_handler):
+    h = make_handler(QUEUE_GROUP_BY="session")
+    data = {"metadata": {"session_id": "chat-7f"}}
+    g1 = h._group_of(_key(uid="vasya"), data, "r1")
+    g2 = h._group_of(_key(uid="petya"), data, "r2")  # shared session
+    assert g1 == g2 == "sess:chat-7f"
+    # no session id -> per-call group
+    g3 = h._group_of(_key(uid="vasya"), {}, "abcd1234ef")
+    assert g3 == "sess:call-abcd1234"
+
+
+def test_context_estimate(make_handler):
+    h = make_handler()
+    data = {"messages": [{"role": "user", "content": "x" * 400}]}
+    assert h._context_estimate(data) == 100
+    parts = {"messages": [{"role": "user", "content":
+                           [{"type": "text", "text": "y" * 80},
+                            {"type": "image_url", "image_url": {}}]}]}
+    assert h._context_estimate(parts) == 20
+    assert h._context_estimate({}) == 0
+
+
+def test_history_records_finished_requests(make_handler):
+    h = make_handler()
+    h._scheduler_for("model-a")
+    rid = "rid1"
+    h._acquired[rid] = ("u1", time.monotonic(), "model-a", {
+        "user": "vasya", "key": "jwt", "session": "s1", "context": 42,
+        "stream": True, "wait": 1.5, "ahead": 2, "busy": "2/2",
+    })
+    h._release({"metadata": {"fair_queue_rid": rid}}, None, ok=False,
+               usage={"p": 10, "c": 5}, error="timeout")
+    assert len(h.history) == 1
+    e = h.history[0]
+    assert (e["model"], e["user"], e["session"], e["ok"]) == (
+        "model-a", "vasya", "s1", False)
+    assert (e["ahead"], e["busy"], e["stream"], e["usage"]) == (
+        2, "2/2", True, {"p": 10, "c": 5})
+    assert e["err"] == "timeout" and e["wait"] == 1.5
+    assert e["seconds"] >= 0

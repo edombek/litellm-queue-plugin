@@ -13,8 +13,10 @@ proxy process, so `--num_workers 1` is mandatory.
 | Per-model capacity | `QUEUE_MODEL_CAPACITY="name:4,other:1"` | env |
 | Models to queue | `QUEUE_MODELS` (default `*` = all) | env |
 | Models bypassing the queue | `QUEUE_SKIP_MODELS` (wins over `*`) | env |
+| Queue identity (what one FIFO + one running request applies to) | `QUEUE_GROUP_BY`: `user` (default) / `key` / `session` | env |
 | Max waiters in the queue | `QUEUE_MAX_PENDING` (default 64) | env |
 | Max wait for a slot, seconds | `QUEUE_WAIT_TIMEOUT` (default 900) | env |
+| Dashboard history size | `QUEUE_HISTORY_LIMIT` (default 100) | env |
 | Read-only dashboard port | `QUEUE_UI_PORT` (default 4001, 0 = off) | env |
 | JWT signing secret (HS256) | `JWT_SECRET` (JWT sign-in off without it) | env |
 | Extras: issuer / audience | `JWT_ISSUER`, `JWT_AUDIENCE` (optional) | env |
@@ -27,6 +29,9 @@ proxy process, so `--num_workers 1` is mandatory.
    models pass through untouched and are absent from the dashboard. Queue
    capacity per model: `QUEUE_MODEL_CAPACITY`, falling back to
    `QUEUE_CAPACITY`. All rules below apply within a single model queue.
+   "User" in the rules means the queue group set by `QUEUE_GROUP_BY`:
+   the auth user (default), one credential (`key`), or one client session
+   (`session_id` from request metadata; per-call id when absent).
 1. **Capacity = the model's slots.** Never more than N requests to that
    model's backend at once.
 2. **One user holds at most one in-flight request.** Hence strict FIFO inside

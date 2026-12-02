@@ -22,7 +22,7 @@ import hashlib
 import json
 import time
 from collections import deque
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
@@ -53,7 +53,12 @@ _PAGE = """<!doctype html>
   th { color: #8b949e; font-weight: 500; }
   .run  { color: #3fb950; }
   .wait { color: #d29922; }
+  .err  { color: #f85149; }
   .pos  { color: #8b949e; }
+  .ctx  { color: #8b949e; }
+  .hl   { background: #1d2a3a; border-radius: 3px; }
+  h2 { font-size: .95rem; font-weight: 600; color: #8b949e;
+       margin-top: 1.6rem; }
   #status.disconnected { color: #f85149; }
   footer { color: #484f58; margin-top: 1.5rem; font-size: .8rem; }
 </style>
@@ -62,34 +67,87 @@ _PAGE = """<!doctype html>
 <h1>LiteLLM request queue</h1>
 <div id="summary">connecting...</div>
 <table>
-  <thead><tr><th>#</th><th>Model</th><th>User</th><th>Key</th>
-             <th>Session (hash)</th><th>State</th><th>Time</th></tr></thead>
+  <thead><tr><th>#</th><th>Model</th><th id="th-user">User</th>
+             <th id="th-key">Key</th><th id="th-session">Session (hash)</th>
+             <th>Context</th><th>State</th><th>Time</th></tr></thead>
   <tbody id="rows"></tbody>
+</table>
+<h2>History (last requests)</h2>
+<table>
+  <thead><tr><th>Time</th><th>Model</th><th id="h-user">User</th>
+             <th id="h-key">Key</th><th id="h-session">Session (hash)</th>
+             <th>Context</th><th>Wait</th><th>Work</th><th>Ahead</th>
+             <th>Strm</th><th>Tokens p/c</th><th>Result</th></tr></thead>
+  <tbody id="hrows"></tbody>
 </table>
 <div id="status"></div>
 <footer>View-only snapshot of the in-proxy request queues
-(one queue per queued model; capacity-limited slots, per-user FIFO,
+(one queue per queued model; capacity-limited slots, per-group FIFO,
 fair rotation by last success). The # column is the predicted order in
-which waiting requests will start: the dispatcher skips users that are
-already running, so waiting rows are not grouped per user.</footer>
+which waiting requests will start. The highlighted column is the queue
+identity (QUEUE_GROUP_BY). Context is the approximate prompt size in
+tokens (chars/4). Session ids are shown as SHA-256 hashes.</footer>
 <script>
 function fmt(s) {
   s = Math.round(s || 0);
   return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 }
+function fmtTime(ts) {
+  if (ts == null) return "";
+  return new Date(ts * 1000)
+    .toLocaleTimeString([], {hour: "2-digit", minute: "2-digit",
+                             second: "2-digit"});
+}
+function fmtCtx(n) {
+  if (n == null) return "";
+  if (n < 1000) return String(n);
+  if (n < 1000000) return (Math.round(n / 100) / 10) + "K";
+  return (Math.round(n / 100000) / 10) + "M";
+}
 function render(d) {
-  document.getElementById("summary").textContent = d.models.map((m) =>
-    m.model + ": " + m.inflight + "/" + m.capacity +
-    " busy, waiting " + m.pending).join(" - ");
+  const mode = d.group_by || "user";
+  document.getElementById("summary").textContent =
+    d.models.map((m) =>
+      m.model + ": " + m.inflight + "/" + m.capacity +
+      " busy, waiting " + m.pending).join(" - ") +
+    "  |  queue by: " + mode;
+  for (const col of ["user", "key", "session"]) {
+    document.getElementById("th-" + col).className =
+      col === mode ? "hl" : "";
+    document.getElementById("h-" + col).className =
+      col === mode ? "hl" : "";
+  }
   const esc = (x) => String(x ?? "").replace(/[&<>"]/g,
     (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+  const hlCls = (col) => col === mode ? " class=hl" : "";
   document.getElementById("rows").innerHTML = d.rows.map((r) =>
     "<tr><td class=pos>" + (r.pos ?? "") + "</td><td>" + esc(r.model) +
-    "</td><td>" + esc(r.user) +
-    "</td><td>" + esc(r.key) + "</td><td>" + esc(r.session) +
+    "</td><td" + hlCls("user") + ">" + esc(r.user) +
+    "</td><td" + hlCls("key") + ">" + esc(r.key) +
+    "</td><td" + hlCls("session") + ">" + esc(r.session) +
+    "</td><td class=ctx>" + fmtCtx(r.context) +
     "</td><td class=" + (r.state === "running" ? "run>running" : "wait>waiting") +
     "</td><td>" + fmt(r.seconds) + (r.state === "running" ? " in work" : " waiting") +
     "</td></tr>").join("");
+  document.getElementById("hrows").innerHTML = (d.history || []).map((r) => {
+    const tok = r.usage ? fmtCtx(r.usage.p) + "/" + fmtCtx(r.usage.c) : "";
+    const ahead = r.ahead == null ? "" : r.ahead + " behind, " + r.busy;
+    return "<tr><td class=pos>" + fmtTime(r.ts) + "</td><td>" + esc(r.model) +
+      "</td><td" + hlCls("user") + ">" + esc(r.user) +
+      "</td><td" + hlCls("key") + ">" + esc(r.key) +
+      "</td><td" + hlCls("session") + ">" + esc(r.session) +
+      "</td><td class=ctx>" + fmtCtx(r.context) +
+      "</td><td class=ctx>" + fmt(r.wait) +
+      "</td><td class=ctx>" + fmt(r.work) +
+      "</td><td class=ctx title='waiting ahead / busy slots at arrival'>" +
+        esc(ahead) +
+      "</td><td>" + (r.stream ? "yes" : "") +
+      "</td><td class=ctx>" + tok +
+      "</td><td class=" + (r.ok ? "run>done" : "err>error") +
+        (r.err ? " title=\"" + esc(r.err) + "\"" : "") + ">" +
+        (r.ok ? "" : esc(String(r.err || "").slice(0, 30))) +
+      "</td></tr>";
+  }).join("");
 }
 function connect() {
   const es = new EventSource("/queue/events");
@@ -162,7 +220,12 @@ def _predict(snap: dict) -> list[tuple[str, int]]:
 
 def _rows(model: str, scheduler: Any) -> list[dict]:
     """Flatten one snapshot: running first, then waiting in PREDICTED
-    start order (global position, not grouped per user)."""
+    start order (global position, not grouped per user).
+
+    The scheduler is keyed by the queue identity (user/key/session per
+    QUEUE_GROUP_BY); the row shows the human-readable user label from
+    info when present, never a raw session id.
+    """
     snap = scheduler.snapshot()
     rows = []
     for u in snap["users"]:
@@ -171,9 +234,10 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
             rows.append({
                 "pos": None,
                 "model": model,
-                "user": u["user"],
+                "user": info.get("user") or u["user"],
                 "key": info.get("key", ""),
                 "session": _hash_session(info.get("session", "")),
+                "context": info.get("context"),
                 "state": "running",
                 "seconds": u["running"]["elapsed"],
             })
@@ -184,17 +248,23 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
         rows.append({
             "pos": pos,
             "model": model,
-            "user": user,
+            "user": info.get("user") or user,
             "key": info.get("key", ""),
             "session": _hash_session(info.get("session", "")),
+            "context": info.get("context"),
             "state": "waiting",
             "seconds": w["waited"],
         })
     return rows
 
 
-def create_app(schedulers_provider: Callable[[], dict[str, Any]]) -> FastAPI:
-    """schedulers_provider returns {model_name: FairScheduler} on each call."""
+def create_app(schedulers_provider: Callable[[], dict[str, Any]],
+               group_by: str = "user",
+               history_provider: Optional[Callable[[], list[dict]]] = None
+               ) -> FastAPI:
+    """schedulers_provider returns {model_name: FairScheduler} on each call;
+    group_by is the active QUEUE_GROUP_BY mode (shown/highlighted);
+    history_provider returns completed requests, newest first."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     def stats() -> dict:
@@ -208,7 +278,29 @@ def create_app(schedulers_provider: Callable[[], dict[str, Any]]) -> FastAPI:
                 "pending": snap["pending"],
             })
             rows.extend(_rows(name, sched))
-        return {"models": models, "rows": rows, "ts": time.time()}
+        now = time.time()
+        history = []
+        if history_provider is not None:
+            for h in history_provider():
+                history.append({
+                    "ts": h.get("ts"),
+                    "model": h.get("model", ""),
+                    "user": h.get("user", ""),
+                    "key": h.get("key", ""),
+                    "session": _hash_session(h.get("session", "")),
+                    "context": h.get("context"),
+                    "wait": h.get("wait"),
+                    "work": h.get("seconds"),
+                    "ahead": h.get("ahead"),
+                    "busy": h.get("busy", ""),
+                    "stream": bool(h.get("stream")),
+                    "usage": h.get("usage"),
+                    "ok": bool(h.get("ok")),
+                    "err": h.get("err"),
+                    "age": round(now - h.get("ts", now), 1),
+                })
+        return {"models": models, "rows": rows, "history": history,
+                "group_by": group_by, "ts": now}
 
     @app.get("/queue")
     async def page() -> HTMLResponse:

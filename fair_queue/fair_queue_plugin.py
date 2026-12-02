@@ -23,7 +23,10 @@ Hooks:
 
 Other configuration (env of the litellm container):
   QUEUE_CAPACITY        default slots per queued model (default 2)
+  QUEUE_GROUP_BY        what a queue groups requests by:
+                        "user" (default), "key" or "session"
   QUEUE_MAX_PENDING     max queued waiters per model (default 64)
+  QUEUE_HISTORY_LIMIT   dashboard history size (default 100)
   QUEUE_WAIT_TIMEOUT    max wait for a slot, seconds (default 900)
   QUEUE_UI_PORT         read-only dashboard port (default 4001, 0 = disabled)
   JWT_SECRET            HS256 secret (JWT sign-in disabled without it)
@@ -39,6 +42,7 @@ import logging
 import os
 import time
 import uuid
+from collections import deque
 from typing import Any, AsyncGenerator, Optional
 
 import jwt
@@ -98,11 +102,22 @@ class FairQueueHandler(CustomLogger):
         self.skip_models = _env_list("QUEUE_SKIP_MODELS")
         if not self.include_models:
             self.include_models = {"*"}
+        group_by = os.getenv("QUEUE_GROUP_BY", "user").strip().lower()
+        if group_by not in ("user", "key", "session"):
+            logger.warning(
+                "fair_queue: unknown QUEUE_GROUP_BY=%r, falling back to 'user'",
+                group_by,
+            )
+            group_by = "user"
+        self.group_by = group_by
 
         # one FairScheduler per queued model_name, created lazily
         self.schedulers: dict[str, FairScheduler] = {}
-        # rid -> (user, monotonic ts, model_name): requests holding a slot
-        self._acquired: dict[str, tuple[str, float, str]] = {}
+        # rid -> (group, monotonic ts, model_name, info): requests holding a slot
+        self._acquired: dict[str, tuple[str, float, str, dict]] = {}
+        # last completed requests (newest first) for the dashboard history
+        self.history: deque[dict] = deque(
+            maxlen=_env_int("QUEUE_HISTORY_LIMIT", 100))
         self._ui_task: Optional[asyncio.Task] = None
 
     # -------------------------------------------------------------- scoping
@@ -162,6 +177,26 @@ class FairQueueHandler(CustomLogger):
         return "key"
 
     @staticmethod
+    def _key_of(user_api_key_dict: Any) -> Optional[str]:
+        """Stable identity of the credential itself (hash, never the secret)."""
+        if user_api_key_dict is None:
+            return None
+        token = getattr(user_api_key_dict, "token", None) or \
+            getattr(user_api_key_dict, "api_key", None)
+        if token:
+            return "key:" + hashlib.sha256(str(token).encode()).hexdigest()[:16]
+        return None
+
+    def _group_of(self, user_api_key_dict: Any, data: dict, rid: str) -> Optional[str]:
+        """Queue identity per QUEUE_GROUP_BY: what one FIFO + one running
+        request applies to (user / key / session)."""
+        if self.group_by == "key":
+            return self._key_of(user_api_key_dict) or self._user_of(user_api_key_dict)
+        if self.group_by == "session":
+            return "sess:" + self._session_of(data, rid)
+        return self._user_of(user_api_key_dict)
+
+    @staticmethod
     def _session_of(data: dict, rid: str) -> str:
         """Client-provided session id (metadata.session_id) or proxy call id."""
         for holder in (data.get("metadata"), data.get("litellm_metadata")):
@@ -170,6 +205,30 @@ class FairQueueHandler(CustomLogger):
                 if sid:
                     return str(sid)
         return f"call-{rid[:8]}"
+
+    @staticmethod
+    def _context_estimate(data: dict) -> int:
+        """Approximate prompt size in tokens (chars/4 heuristic - good
+        enough for the dashboard, no tokenizer call on the hot path)."""
+        total = 0
+        msgs = data.get("messages")
+        if isinstance(msgs, list):
+            for m in msgs:
+                c = m.get("content") if isinstance(m, dict) else None
+                if isinstance(c, str):
+                    total += len(c)
+                elif isinstance(c, list):  # multimodal parts
+                    for part in c:
+                        if isinstance(part, dict) and part.get("type") == "text":
+                            total += len(str(part.get("text", "")))
+        tools = data.get("tools")
+        if isinstance(tools, list):
+            total += len(str(tools))
+        for extra in ("system", "instructions"):
+            v = data.get(extra)
+            if isinstance(v, str):
+                total += len(v)
+        return total // 4
 
     @staticmethod
     def _rid(request_data: Any) -> Optional[str]:
@@ -188,38 +247,78 @@ class FairQueueHandler(CustomLogger):
             "ModelResponseStreamIterator",
         )
 
-    def _release(self, request_data: Any, user_api_key_dict: Any, ok: bool) -> None:
+    def _record(self, entry: tuple[str, float, str, dict], ok: bool,
+                usage: Optional[dict] = None,
+                error: Optional[str] = None) -> None:
+        """Append a finished request to the dashboard history (newest first)."""
+        group, started, model, info = entry
+        self.history.appendleft({
+            "ts": time.time(),
+            "model": model,
+            "user": info.get("user") or group,
+            "key": info.get("key", ""),
+            "session": info.get("session", ""),
+            "context": info.get("context"),
+            "wait": info.get("wait"),          # seconds waiting for a slot
+            "seconds": round(time.monotonic() - started, 1),  # work time
+            "ahead": info.get("ahead"),        # waiters ahead at arrival
+            "busy": info.get("busy", ""),      # busy slots at arrival
+            "stream": bool(info.get("stream")),
+            "usage": usage,                    # {"p": .., "c": ..} tokens
+            "ok": bool(ok),
+            "err": None if ok else (error or "error"),
+        })
+
+    @staticmethod
+    def _usage_of(response: Any) -> Optional[dict]:
+        usage = getattr(response, "usage", None)
+        if isinstance(usage, dict):
+            get = usage.get
+        else:
+            get = lambda k, d=None: getattr(usage, k, d)  # noqa: E731
+        p, c = get("prompt_tokens"), get("completion_tokens")
+        if p is None and c is None:
+            return None
+        return {"p": p, "c": c}
+
+    def _release(self, request_data: Any, user_api_key_dict: Any, ok: bool,
+                 usage: Optional[dict] = None, error: Optional[str] = None
+                 ) -> None:
         """Release exactly one acquire on the right model queue, by rid."""
         rid = self._rid(request_data)
         if rid is not None:
             entry = self._acquired.pop(rid, None)
             if entry is None:
                 return  # this request never held a slot (or was released)
-            user, _, model = entry
+            group, _, model, info = entry
             sched = self.schedulers.get(model)
             if sched is not None:
-                sched.release(user, ok=ok)
+                sched.release(group, ok=ok)
+            self._record(entry, ok, usage=usage, error=error)
             return
-        # fallback (rid lost): release on whichever queue holds this user
-        user = self._user_of(user_api_key_dict)
-        if not user:
+        # fallback (rid lost): release on whichever queue holds this group
+        data = request_data if isinstance(request_data, dict) else {}
+        group = self._group_of(user_api_key_dict, data, "")
+        if not group:
             return
         for sched in self.schedulers.values():
-            if sched.release(user, ok=ok):
+            if sched.release(group, ok=ok):
                 break
 
     def _purge_stale(self) -> None:
         """Safety net for leaked registry entries when no post-hook fired."""
         deadline = time.monotonic() - _REGISTRY_TTL
-        for rid in [r for r, (_, ts, _) in self._acquired.items() if ts < deadline]:
-            user, _, model = self._acquired.pop(rid)
+        for rid in [r for r, (_, ts, _, _) in self._acquired.items() if ts < deadline]:
+            entry = self._acquired.pop(rid)
+            group, _, model, _ = entry
             logger.warning(
-                "fair_queue: releasing stale slot for user=%s model=%s rid=%s",
-                user, model, rid[:8],
+                "fair_queue: releasing stale slot for group=%s model=%s rid=%s",
+                group, model, rid[:8],
             )
             sched = self.schedulers.get(model)
             if sched is not None:
-                sched.release(user, ok=False)
+                sched.release(group, ok=False)
+            self._record(entry, ok=False, error="stale (no post-hook)")
 
     def _ensure_ui(self) -> None:
         """Lazily start the read-only dashboard (same event loop)."""
@@ -230,7 +329,8 @@ class FairQueueHandler(CustomLogger):
             import uvicorn
 
             cfg = uvicorn.Config(
-                create_app(self.get_schedulers),
+                create_app(self.get_schedulers, group_by=self.group_by,
+                           history_provider=lambda: list(self.history)),
                 host="0.0.0.0",
                 port=port,
                 log_level="warning",
@@ -251,23 +351,31 @@ class FairQueueHandler(CustomLogger):
         if not self._should_queue(model):
             return data  # bypass: no rid marker, no slot
 
-        user = self._user_of(user_api_key_dict)
-        if user is None:
+        rid = uuid.uuid4().hex
+        data.setdefault("metadata", {})[RID_KEY] = rid
+        group = self._group_of(user_api_key_dict, data, rid)
+        if group is None:
             raise HTTPException(
                 status_code=401, detail="fair_queue: unidentified caller"
             )
 
-        rid = uuid.uuid4().hex
-        data.setdefault("metadata", {})[RID_KEY] = rid
+        sched = self._scheduler_for(model)
+        snap = sched.snapshot()
         info = {
+            "user": self._user_of(user_api_key_dict) or "",
             "key": self._key_label(user_api_key_dict),
             "session": self._session_of(data, rid),
+            "context": self._context_estimate(data),
+            "stream": bool(data.get("stream")),
+            # queue situation at arrival (for the history table)
+            "ahead": snap["pending"],
+            "busy": f"{snap['inflight']}/{snap['capacity']}",
             "rid": rid[:8],
         }
-        sched = self._scheduler_for(model)
 
+        t_enqueue = time.monotonic()
         try:
-            await sched.acquire(user, info=info)
+            await sched.acquire(group, info=info)
         except QueueFullError as e:
             raise HTTPException(
                 status_code=503,
@@ -287,11 +395,12 @@ class FairQueueHandler(CustomLogger):
                 headers={"Retry-After": "1"},
             ) from e
 
-        self._acquired[rid] = (user, time.monotonic(), model)
+        info["wait"] = round(time.monotonic() - t_enqueue, 1)
+        self._acquired[rid] = (group, time.monotonic(), model, info)
         snap = sched.snapshot()
         logger.debug(
-            "fair_queue: start model=%s user=%s inflight=%s pending=%s order=%s",
-            model, user, snap["inflight"], snap["pending"], snap["order"],
+            "fair_queue: start model=%s group=%s inflight=%s pending=%s order=%s",
+            model, group, snap["inflight"], snap["pending"], snap["order"],
         )
         return data
 
@@ -299,24 +408,37 @@ class FairQueueHandler(CustomLogger):
         if self._is_stream(data, response):
             # the streaming iterator hook releases the slot at stream end
             return
-        self._release(data, user_api_key_dict, ok=True)
+        self._release(data, user_api_key_dict, ok=True,
+                      usage=self._usage_of(response))
 
     async def async_post_call_failure_hook(
         self, request_data, original_exception, user_api_key_dict, traceback_str=None
     ):
-        self._release(request_data, user_api_key_dict, ok=False)
+        self._release(request_data, user_api_key_dict, ok=False,
+                      error=self._err_text(original_exception))
+
+    @staticmethod
+    def _err_text(exc: Any) -> str:
+        text = str(exc).strip().replace("\n", " ") if exc is not None else ""
+        return (text or "error")[:160]
 
     async def async_post_call_streaming_iterator_hook(
         self, user_api_key_dict, response, request_data
     ) -> AsyncGenerator[Any, None]:
         completed = False
+        usage = None
         try:
             async for chunk in response:
+                u = self._usage_of(chunk)
+                if u:
+                    usage = u
                 yield chunk
             completed = True
         finally:
             # full stream = success; client abort / mid-stream error = not
-            self._release(request_data, user_api_key_dict, ok=completed)
+            self._release(request_data, user_api_key_dict, ok=completed,
+                          usage=usage,
+                          error=None if completed else "aborted or stream error")
 
 
 proxy_handler_instance = FairQueueHandler()

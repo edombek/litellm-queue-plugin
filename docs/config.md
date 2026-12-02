@@ -39,8 +39,10 @@ Related proxy settings the plugin depends on (not owned by the plugin):
 | `QUEUE_MODEL_CAPACITY` | *(empty)* | per-model slots override, format `"name:4,other:1"` |
 | `QUEUE_MODELS` | `*` | comma-separated model_names to queue; `*` = every model |
 | `QUEUE_SKIP_MODELS` | *(empty)* | comma-separated model_names that bypass the queue (wins over `QUEUE_MODELS`) |
+| `QUEUE_GROUP_BY` | `user` | queue identity: `user` (auth user_id / key identity), `key` (the exact credential, hashed), `session` (`metadata.session_id`; falls back to per-call id) |
 | `QUEUE_MAX_PENDING` | `64` | max waiters per model queue; beyond it - instant 503 |
 | `QUEUE_WAIT_TIMEOUT` | `900` | max seconds a request waits for a slot; then 503 |
+| `QUEUE_HISTORY_LIMIT` | `100` | completed requests kept in the dashboard history table |
 | `QUEUE_REGISTRY_TTL` | `1900` | internal safety net: how long a lost slot record may live before being force-released (seconds); keep >= `QUEUE_WAIT_TIMEOUT` + max generation time |
 
 Notes:
@@ -72,6 +74,12 @@ Behavior:
 
 The dashboard listens on `0.0.0.0:<port>` with no authentication (view-only:
 model, user, sign-in label, session id (SHA-256 hash), state, times).
+The live table's `#` column is the predicted start order; the column
+matching `QUEUE_GROUP_BY` is highlighted; `Context` is the approximate
+prompt size in tokens (chars/4 heuristic). A second table lists the last
+`QUEUE_HISTORY_LIMIT` completed requests: absolute time, wait time, work
+time, queue situation at arrival (waiters ahead / busy slots), stream
+flag, backend token usage, result (done / error with message).
 Bypassed models
 (`QUEUE_SKIP_MODELS`) never appear there.
 
