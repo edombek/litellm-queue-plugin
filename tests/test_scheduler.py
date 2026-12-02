@@ -1,0 +1,243 @@
+"""Unit tests for the FairScheduler core - scenarios from AGREEMENTS.md."""
+
+import asyncio
+
+import pytest
+
+from fair_queue.scheduler import (
+    FairScheduler,
+    QueueFullError,
+    QueueWaitTimeoutError,
+)
+
+STEP = 0.01
+
+
+async def _spawn(sched, log, user, dur, ok=True, info=None):
+    """acquire -> start -> dur -> release(ok)."""
+
+    async def run():
+        try:
+            await sched.acquire(user, info=info)
+        except Exception as e:  # QueueFull/Timeout
+            log.append(("err", user, type(e).__name__))
+            raise
+        log.append(("start", user))
+        await asyncio.sleep(dur)
+        sched.release(user, ok=ok)
+        log.append(("end", user, ok))
+        return user
+
+    task = asyncio.create_task(run())
+    await asyncio.sleep(STEP)  # deterministic arrival order
+    return task
+
+
+# ------------------------------------------------------------- scenarios
+
+@pytest.mark.asyncio
+async def test_example1_newcomers_fifo():
+    """Example 1: A,B,C arrive together as newcomers -> starts A,B,C."""
+    sched = FairScheduler(capacity=2)
+    log = []
+    t = []
+    for u in ("A", "B", "C"):
+        t.append(await _spawn(sched, log, u, dur=0.05))
+    await asyncio.gather(*t)
+    starts = [e[1] for e in log if e[0] == "start"]
+    assert starts == ["A", "B", "C"]
+
+
+@pytest.mark.asyncio
+async def test_example2_one_user_never_holds_both_slots():
+    """Example 2: a B*4 burst never takes both slots; newcomer C overtakes B2."""
+    sched = FairScheduler(capacity=2)
+    log = []
+    t = [await _spawn(sched, log, "A", 0.05)]
+    for _ in range(4):
+        t.append(await _spawn(sched, log, "B", 0.05))
+    t.append(await _spawn(sched, log, "C", 0.05))
+    await asyncio.gather(*t)
+    starts = [e[1] for e in log if e[0] == "start"]
+    assert starts == ["A", "B", "C", "B", "B", "B"]
+    # at any moment: <= 2 in flight, and never >1 for a single user
+    inflight = {"A": 0, "B": 0, "C": 0}
+    total = 0
+    for e in log:
+        if e[0] == "start":
+            total += 1
+            inflight[e[1]] += 1
+            assert total <= 2
+            assert inflight[e[1]] <= 1
+        else:
+            total -= 1
+            inflight[e[1]] -= 1
+
+
+@pytest.mark.asyncio
+async def test_example3_rotation_by_last_success():
+    """Example 3: a newcomer overtakes busy users; round 2 starts in
+    ascending order of last success."""
+    sched = FairScheduler(capacity=2)
+    log = []
+    # round 1: A and B take the slots, newcomer C waits; A finishes first
+    ta = await _spawn(sched, log, "A", 0.10)
+    tb = await _spawn(sched, log, "B", 0.20)
+    tc = await _spawn(sched, log, "C", 0.05)
+    await asyncio.gather(ta, tb, tc)
+    # successes: A@~0.10, C@~0.16, B@~0.20 -> queue order [A, C, B]
+    assert sched.snapshot()["order"] == ["A", "C", "B"]
+
+    # round 2: one request each; both slots free -> A and C start, B waits
+    t2 = [
+        await _spawn(sched, log, "A", 0.05),
+        await _spawn(sched, log, "C", 0.05),
+        await _spawn(sched, log, "B", 0.05),
+    ]
+    await asyncio.gather(*t2)
+    starts = [e[1] for e in log if e[0] == "start"]
+    assert starts == ["A", "B", "C", "A", "C", "B"]
+
+
+@pytest.mark.asyncio
+async def test_example4_error_does_not_move_user():
+    """Example 4: after an error A stays at the head of the queue.
+
+    History: successes A -> B -> C, queue order [A, B, C] (A oldest).
+    Round: A fails, C holds the second slot for a long time. B and A2
+    arrive. The slot freed by A's failure goes to A2 - A did not move back.
+    """
+    sched = FairScheduler(capacity=2)
+    log = []
+    h1 = await _spawn(sched, log, "A", 0.02)
+    h2 = await _spawn(sched, log, "B", 0.02)
+    h3 = await _spawn(sched, log, "C", 0.04)
+    await asyncio.gather(h1, h2, h3)
+    assert sched.snapshot()["order"] == ["A", "B", "C"]
+
+    a_fail = await _spawn(sched, log, "A", 0.05, ok=False)  # A -> error
+    c_long = await _spawn(sched, log, "C", 0.30, ok=True)   # C holds a slot
+    b_new = await _spawn(sched, log, "B", 0.05, ok=True)
+    a2 = await _spawn(sched, log, "A", 0.05, ok=True)
+    await asyncio.gather(a_fail, c_long, b_new, a2)
+    starts = [e[1] for e in log if e[0] == "start"]
+    assert starts[-2:] == ["A", "B"]  # A2 before B: the error changed nothing
+
+
+@pytest.mark.asyncio
+async def test_error_position_stable_when_all_served():
+    """A failed user keeps its position (last_success) untouched."""
+    sched = FairScheduler(capacity=2)
+    log = []
+    # success history: A older than B (A finishes first)
+    a1 = await _spawn(sched, log, "A", 0.05)
+    b1 = await _spawn(sched, log, "B", 0.10)
+    await asyncio.gather(a1, b1)
+    assert sched.snapshot()["order"] == ["A", "B"]  # A is the oldest
+    # B fails - position unchanged
+    b2 = await _spawn(sched, log, "B", 0.05, ok=False)
+    await asyncio.gather(b2)
+    assert sched.snapshot()["order"] == ["A", "B"]
+
+
+@pytest.mark.asyncio
+async def test_example5_same_user_serialized():
+    """Example 5: two requests of the same user are strictly sequential."""
+    sched = FairScheduler(capacity=2)
+    log = []
+    t1 = await _spawn(sched, log, "A", 0.05)
+    t2 = await _spawn(sched, log, "A", 0.05)
+    t3 = await _spawn(sched, log, "B", 0.05)
+    await asyncio.gather(t1, t2, t3)
+    starts = [e[1] for e in log if e[0] == "start"]
+    assert starts == ["A", "B", "A"]
+
+
+# ---------------------------------------------------------------- cancels
+
+@pytest.mark.asyncio
+async def test_cancelled_waiter_removed_from_queue():
+    sched = FairScheduler(capacity=1)
+    log = []
+    holder = await _spawn(sched, log, "A", 0.10)
+    doomed = await _spawn(sched, log, "B", 0.01)  # will be queued
+    assert sched.snapshot()["pending"] == 1
+    doomed.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await doomed
+    assert sched.snapshot()["pending"] == 0
+    c = await _spawn(sched, log, "C", 0.01)
+    await asyncio.gather(holder, c)
+    starts = [e[1] for e in log if e[0] == "start"]
+    assert starts == ["A", "C"]
+
+
+@pytest.mark.asyncio
+async def test_wait_timeout_raises_and_slot_free():
+    sched = FairScheduler(capacity=1, wait_timeout=0.05)
+    log = []
+    holder = await _spawn(sched, log, "A", 0.20)
+    waiter = await _spawn(sched, log, "B", 0.01)
+    with pytest.raises(QueueWaitTimeoutError):
+        await waiter
+    assert sched.snapshot()["pending"] == 0
+    await asyncio.gather(holder)
+
+
+@pytest.mark.asyncio
+async def test_queue_full():
+    sched = FairScheduler(capacity=1, max_pending=1)
+    log = []
+    holder = await _spawn(sched, log, "A", 0.10)
+    ok_waiter = await _spawn(sched, log, "B", 0.01)  # fills the limit
+    over = await _spawn(sched, log, "C", 0.01)
+    with pytest.raises(QueueFullError):
+        await over
+    await asyncio.gather(holder, ok_waiter)
+
+
+# ----------------------------------------------------------------- details
+
+@pytest.mark.asyncio
+async def test_newcomer_before_served_fifo_among_themselves():
+    """Newcomers: before served users; among themselves by arrival, not LIFO."""
+    sched = FairScheduler(capacity=1)
+    log = []
+    a1 = await _spawn(sched, log, "A", 0.05)
+    await asyncio.gather(a1)                       # A becomes "served"
+    holder = await _spawn(sched, log, "A", 0.08)   # A busy again
+    tasks = [holder]
+    for u in ("B", "C"):                           # newcomer B before C
+        tasks.append(await _spawn(sched, log, u, 0.01))
+    assert sched.snapshot()["order"] == ["B", "C", "A"]
+    await asyncio.gather(*tasks)
+
+
+@pytest.mark.asyncio
+async def test_double_release_is_noop():
+    sched = FairScheduler(capacity=2)
+    assert sched.release("ghost", ok=True) is False
+    await sched.acquire("A")
+    assert sched.release("A", ok=True) is True
+    assert sched.release("A", ok=True) is False
+    assert sched.snapshot()["inflight"] == 0
+
+
+@pytest.mark.asyncio
+async def test_snapshot_carries_observation_info():
+    """acquire(info=...) shows up in the snapshot: running + waiting rows."""
+    sched = FairScheduler(capacity=1)
+    t1 = await _spawn(sched, [], "A", 0.10,
+                      info={"key": "jwt", "session": "chat-1"})
+    await asyncio.sleep(STEP)
+    t2 = await _spawn(sched, [], "B", 0.01,
+                      info={"key": "sk:alias", "session": "doc-2"})
+    snap = sched.snapshot()
+    a = next(u for u in snap["users"] if u["user"] == "A")
+    b = next(u for u in snap["users"] if u["user"] == "B")
+    assert a["running"]["info"]["session"] == "chat-1"
+    assert a["running"]["elapsed"] >= 0
+    assert b["waiting_detail"][0]["info"]["key"] == "sk:alias"
+    await asyncio.gather(t1, t2)
+    snap = sched.snapshot()
+    assert all(u["running"] is None for u in snap["users"])

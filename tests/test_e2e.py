@@ -1,0 +1,232 @@
+"""E2E: real LiteLLM proxy + mock backend + the queue plugin.
+
+Run:  PYTHONPATH=. python -m pytest -m e2e -s tests/test_e2e.py
+(excluded from the default run because of its duration).
+
+Checks what core unit tests cannot:
+  * JWT sign-in (custom_auth) and rejection of forged tokens;
+  * the plugin hooks are actually invoked by the proxy in the right order;
+  * rid in metadata survives until post/streaming hooks (release is tied to
+    the exact acquire);
+  * concurrency to the backend never exceeds QUEUE_CAPACITY;
+  * a stream holds the slot until the body is fully consumed;
+  * a newcomer rotates between active users (round-robin);
+  * the read-only dashboard runs inside the proxy and reports live state.
+"""
+
+import json
+import os
+import subprocess
+import threading
+import time
+
+import httpx
+import jwt as pyjwt
+import pytest
+
+pytestmark = pytest.mark.e2e
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PKG_PARENT = os.path.dirname(HERE)          # .../queue-plugin
+
+# .venv is found by walking up the directory tree
+VENV_BIN = None
+_d = PKG_PARENT
+while _d != os.path.dirname(_d):
+    if os.path.isdir(os.path.join(_d, ".venv")):
+        VENV_BIN = os.path.join(_d, ".venv", "bin")
+        break
+    _d = os.path.dirname(_d)
+if VENV_BIN is None:
+    VENV_BIN = os.path.join(os.path.dirname(PKG_PARENT), ".venv", "bin")
+
+MOCK_PORT = 8399
+PROXY_PORT = 4100
+UI_PORT = 4101
+JWT_SECRET = "e2e-secret-0123456789abcdef"
+MASTER_KEY = "sk-e2e-master"
+
+
+def _jwt(sub: str) -> str:
+    return pyjwt.encode({"sub": sub, "exp": int(time.time()) + 300},
+                        JWT_SECRET, algorithm="HS256")
+
+
+class Stack:
+    def __init__(self, tmp_path):
+        self.log_path = str(tmp_path / "mock.jsonl")
+        env = {**os.environ, "PYTHONPATH": PKG_PARENT,
+               "JWT_SECRET": JWT_SECRET, "LITELLM_MASTER_KEY": MASTER_KEY,
+               "MOCK_LOG": self.log_path, "QUEUE_UI_PORT": str(UI_PORT)}
+        self.mock = subprocess.Popen(
+            [os.path.join(VENV_BIN, "python"),
+             os.path.join(HERE, "mock_backend.py")],
+            env={**env, "MOCK_PORT": str(MOCK_PORT)},
+        )
+        self.proxy = subprocess.Popen(
+            [os.path.join(VENV_BIN, "litellm"), "--config",
+             os.path.join(HERE, "e2e_config.yaml"), "--port", str(PROXY_PORT),
+             "--num_workers", "1"],
+            env=env,
+        )
+        self._wait_ready()
+
+    def _wait_ready(self):
+        deadline = time.time() + 90
+        while time.time() < deadline:
+            try:
+                if (httpx.get(f"http://127.0.0.1:{MOCK_PORT}/health",
+                              timeout=2).status_code == 200
+                        and httpx.get(
+                            f"http://127.0.0.1:{PROXY_PORT}/health/liveliness",
+                            timeout=2).status_code == 200):
+                    return
+            except Exception:
+                pass
+            if self.proxy.poll() is not None or self.mock.poll() is not None:
+                raise RuntimeError("subprocess died during startup")
+            time.sleep(0.5)
+        raise RuntimeError("stack not ready in 90s")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        for p in (self.proxy, self.mock):
+            p.terminate()
+        for p in (self.proxy, self.mock):
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+    def events(self, prefix=""):
+        out = []
+        with open(self.log_path) as f:
+            for line in f:
+                if line.strip():
+                    e = json.loads(line)
+                    if e["id"].startswith(prefix):
+                        out.append(e)
+        return out
+
+
+def _post(rid, user, *, dur=0.3, token=None, key=None, stream=False, fail=False,
+          results=None, session=None):
+    content = f"u={user}&id={rid}&d={dur}" + ("&fail=1" if fail else "")
+    body = {"model": "queue-test-model",
+            "messages": [{"role": "user", "content": content}],
+            "stream": stream}
+    if session:
+        body["metadata"] = {"session_id": session}
+    headers = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    elif key:
+        headers["Authorization"] = f"Bearer {key}"
+    resp = httpx.post(
+        f"http://127.0.0.1:{PROXY_PORT}/v1/chat/completions",
+        json=body, headers=headers, timeout=60,
+    )
+    if results is not None:
+        results[rid] = (resp.status_code, time.monotonic())
+    return resp
+
+
+@pytest.fixture(scope="module")
+def stack(tmp_path_factory):
+    with Stack(tmp_path_factory.mktemp("e2e")) as s:
+        yield s
+
+
+def test_auth(stack):
+    # valid JWT
+    assert _post("a0", "A", token=_jwt("A")).status_code == 200
+    # forged token -> 401
+    assert _post("a1", "A", token="garbage.token.here").status_code == 401
+    # LiteLLM master key still works via stock auth
+    assert _post("a2", "M", key=MASTER_KEY).status_code == 200
+
+
+def test_capacity_and_fairness(stack):
+    results = {}
+    threads = []
+
+    def chain(user, n, delay_first=0.0):
+        def run():
+            time.sleep(delay_first)
+            for i in range(n):
+                _post(f"{user}{i}", user, dur=0.3, token=_jwt(user),
+                      results=results)
+        t = threading.Thread(target=run)
+        t.start()
+        threads.append(t)
+
+    chain("A", 3)
+    chain("B", 3)
+    chain("C", 1, delay_first=0.15)   # newcomer joins mid-flight
+    for t in threads:
+        t.join()
+
+    ev = stack.events()
+    mine = {"A0", "A1", "A2", "B0", "B1", "B2", "C0"}
+    starts = {e["id"]: e["t"] for e in ev if e["ev"] == "start" and e["id"] in mine}
+    # 1) never more than 2 at once
+    assert max(e["active"] for e in ev) <= 2
+    # 2) all 7 requests served
+    assert len(starts) == 7
+    # 3) newcomer C squeezed between the veterans' rounds
+    assert starts["C0"] < min(starts["A2"], starts["B2"])
+    # 4) all responses 200
+    assert all(rc == 200 for rc, _ in results.values())
+
+
+def test_stream_holds_slot(stack):
+    # capacity=2: X streams for 0.6s, Y is quick (0.2s) - both slots busy;
+    # Z arrives at +0.05s and must wait for the END OF STREAM X, not its headers
+    th = []
+    th.append(threading.Thread(
+        target=lambda: _post("X0", "X", dur=0.6, stream=True, token=_jwt("X"))))
+    th.append(threading.Thread(
+        target=lambda: _post("Y0", "Y", dur=0.2, token=_jwt("Y"))))
+    for t in th:
+        t.start()
+    time.sleep(0.05)
+    z = _post("Z0", "Z", dur=0.2, token=_jwt("Z"))
+    for t in th:
+        t.join()
+    assert z.status_code == 200
+
+    ev = stack.events()
+    mine = {"X0", "Y0", "Z0"}
+    starts = {e["id"]: e["t"] for e in ev if e["ev"] == "start" and e["id"] in mine}
+    ends = {e["id"]: e["t"] for e in ev if e["ev"] == "end" and e["id"] in mine}
+    assert starts["Z0"] > starts["Y0"] + 0.15
+    assert starts["Z0"] >= ends["Y0"] - 0.02
+    assert ends["Y0"] < ends["X0"]
+
+
+def test_error_response_passes_through(stack):
+    r = _post("E0", "E", fail=True, token=_jwt("E"))
+    assert r.status_code == 500
+    # the queue must not leak a slot: the next request goes through right away
+    r2 = _post("E1", "E", dur=0.05, token=_jwt("E"))
+    assert r2.status_code == 200
+
+
+def test_dashboard_serves_live_stats(stack):
+    # fire a slow request in the background, then read the dashboard
+    th = threading.Thread(
+        target=lambda: _post("D0", "dash", dur=1.0, token=_jwt("dash"),
+                             session="sess-42"))
+    th.start()
+    time.sleep(0.2)
+    r = httpx.get(f"http://127.0.0.1:{UI_PORT}/queue/stats", timeout=5)
+    th.join()
+    assert r.status_code == 200
+    data = r.json()
+    assert data["capacity"] == 2
+    row = next(r_ for r_ in data["rows"] if r_["user"] == "dash")
+    assert row["state"] == "running"
+    assert row["key"] == "jwt"
+    assert row["session"] == "sess-42"

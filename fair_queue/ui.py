@@ -1,0 +1,159 @@
+"""Read-only realtime dashboard for the fair queue.
+
+Runs INSIDE the LiteLLM proxy process (started lazily by the plugin), so it
+reads the scheduler state directly - no polling of external APIs.
+
+Routes:
+  GET /queue        HTML page (auto-refresh via SSE)
+  GET /queue/stats  JSON snapshot
+  GET /queue/events SSE stream, one snapshot per second
+
+No authentication by design: view-only statistics (user, key label, session
+id, state, elapsed time). Never exposes prompts or tokens.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+
+REFRESH_SECONDS = 1.0
+
+_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LiteLLM request queue</title>
+<style>
+  body { font-family: ui-monospace, Menlo, Consolas, monospace;
+         background: #101418; color: #d8dee4; margin: 2rem; }
+  h1 { font-size: 1.1rem; font-weight: 600; }
+  #summary { color: #8b949e; margin-bottom: 1rem; }
+  table { border-collapse: collapse; width: 100%; max-width: 900px; }
+  th, td { text-align: left; padding: .35rem .7rem;
+           border-bottom: 1px solid #21262d; }
+  th { color: #8b949e; font-weight: 500; }
+  .run  { color: #3fb950; }
+  .wait { color: #d29922; }
+  .pos  { color: #8b949e; }
+  #status.disconnected { color: #f85149; }
+  footer { color: #484f58; margin-top: 1.5rem; font-size: .8rem; }
+</style>
+</head>
+<body>
+<h1>LiteLLM request queue</h1>
+<div id="summary">connecting...</div>
+<table>
+  <thead><tr><th>#</th><th>User</th><th>Key</th><th>Session</th>
+             <th>State</th><th>Time</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<div id="status"></div>
+<footer>View-only snapshot of the in-proxy request queue
+(capacity-limited slots, per-user FIFO, fair rotation by last success).</footer>
+<script>
+function fmt(s) {
+  s = Math.round(s || 0);
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+function render(d) {
+  document.getElementById("summary").textContent =
+    "slots " + d.inflight + "/" + d.capacity + " busy - waiting: " + d.pending;
+  const esc = (x) => String(x ?? "").replace(/[&<>"]/g,
+    (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+  document.getElementById("rows").innerHTML = d.rows.map((r) =>
+    "<tr><td class=pos>" + (r.pos ?? "") + "</td><td>" + esc(r.user) +
+    "</td><td>" + esc(r.key) + "</td><td>" + esc(r.session) +
+    "</td><td class=" + (r.state === "running" ? "run>running" : "wait>waiting") +
+    "</td><td>" + fmt(r.seconds) + (r.state === "running" ? " in work" : " waiting") +
+    "</td></tr>").join("");
+}
+function connect() {
+  const es = new EventSource("/queue/events");
+  es.onmessage = (e) => { render(JSON.parse(e.data));
+    document.getElementById("status").textContent = ""; };
+  es.onerror = () => {
+    document.getElementById("status").className = "disconnected";
+    document.getElementById("status").textContent =
+      "disconnected - retrying...";
+    es.close(); setTimeout(connect, 2000);
+  };
+}
+connect();
+</script>
+</body>
+</html>
+"""
+
+
+def _rows(scheduler: Any) -> list[dict]:
+    """Flatten the snapshot: running first, then waiting in queue order."""
+    snap = scheduler.snapshot()
+    rows = []
+    for u in snap["users"]:
+        if u["running"]:
+            info = u["running"]["info"] or {}
+            rows.append({
+                "pos": None,
+                "user": u["user"],
+                "key": info.get("key", ""),
+                "session": info.get("session", ""),
+                "state": "running",
+                "seconds": u["running"]["elapsed"],
+            })
+    pos = 1
+    for u in snap["users"]:
+        for w in u["waiting_detail"]:
+            info = w["info"] or {}
+            rows.append({
+                "pos": pos,
+                "user": u["user"],
+                "key": info.get("key", ""),
+                "session": info.get("session", ""),
+                "state": "waiting",
+                "seconds": w["waited"],
+            })
+            pos += 1
+    return rows
+
+
+def create_app(scheduler: Any) -> FastAPI:
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    def stats() -> dict:
+        snap = scheduler.snapshot()
+        return {
+            "capacity": snap["capacity"],
+            "inflight": snap["inflight"],
+            "pending": snap["pending"],
+            "rows": _rows(scheduler),
+            "ts": time.time(),
+        }
+
+    @app.get("/queue")
+    async def page() -> HTMLResponse:
+        return HTMLResponse(_PAGE)
+
+    @app.get("/queue/stats")
+    async def stats_endpoint() -> JSONResponse:
+        return JSONResponse(stats())
+
+    @app.get("/queue/events")
+    async def events() -> StreamingResponse:
+        async def stream():
+            while True:
+                yield f"data: {json.dumps(stats())}\n\n"
+                await asyncio.sleep(REFRESH_SECONDS)
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    return app

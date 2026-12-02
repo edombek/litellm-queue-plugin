@@ -1,0 +1,14 @@
+model_list:
+  - model_name: queue-test-model
+    litellm_params:
+      model: openai/mock-model
+      api_base: http://127.0.0.1:8399/v1
+      api_key: mock-key
+      max_parallel_requests: 2
+
+litellm_settings:
+  drop_params: true
+  callbacks: fair_queue.fair_queue_plugin.proxy_handler_instance
+
+general_settings:
+  custom_auth: fair_queue.fair_queue_plugin.custom_auth
