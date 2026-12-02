@@ -59,6 +59,8 @@ _PAGE = """<!doctype html>
   .hl   { background: #1d2a3a; border-radius: 3px; }
   h2 { font-size: .95rem; font-weight: 600; color: #8b949e;
        margin-top: 1.6rem; }
+  #histlegend { color: #6e7681; font-size: .78rem; margin: 0 0 .6rem;
+                max-width: 1000px; }
   #status.disconnected { color: #f85149; }
   footer { color: #484f58; margin-top: 1.5rem; font-size: .8rem; }
 </style>
@@ -67,17 +69,32 @@ _PAGE = """<!doctype html>
 <h1>LiteLLM request queue</h1>
 <div id="summary">connecting...</div>
 <table>
-  <thead><tr><th>#</th><th>Model</th><th id="th-user">User</th>
+  <thead><tr><th title="predicted order in which waiting requests will start">#</th>
+             <th>Model</th><th id="th-user" title="queue identity (see highlighted column)">User</th>
              <th id="th-key">Key</th><th id="th-session">Session (hash)</th>
-             <th>Context</th><th>State</th><th>Time</th></tr></thead>
+             <th title="approximate prompt size in tokens (chars/4)">Context</th>
+             <th>State</th><th title="running: time in work; waiting: time in queue">Time</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
 <h2>History (last requests)</h2>
+<div id="histlegend">Time: when the request finished &middot; Wait: time spent
+waiting for a slot &middot; Work: time holding the slot &middot; Queue at
+arrival: how many requests were already waiting ("N ahead") and how many
+slots were busy ("X/Y busy") when this request entered the queue &middot;
+Strm: streaming request &middot; Tokens p/c: prompt/completion tokens
+reported by the backend &middot; Result: done or error (hover for
+message)</div>
 <table>
-  <thead><tr><th>Time</th><th>Model</th><th id="h-user">User</th>
+  <thead><tr><th title="finish time (browser clock)">Time</th>
+             <th>Model</th><th id="h-user">User</th>
              <th id="h-key">Key</th><th id="h-session">Session (hash)</th>
-             <th>Context</th><th>Wait</th><th>Work</th><th>Ahead</th>
-             <th>Strm</th><th>Tokens p/c</th><th>Result</th></tr></thead>
+             <th title="approximate prompt size in tokens (chars/4)">Context</th>
+             <th title="seconds waiting for a slot">Wait</th>
+             <th title="seconds holding the slot">Work</th>
+             <th title="queue situation when the request arrived: N requests ahead / X of Y slots busy">Queue at arrival</th>
+             <th title="streaming request">Strm</th>
+             <th title="prompt/completion tokens per backend usage report">Tokens p/c</th>
+             <th title="done, or error with message on hover">Result</th></tr></thead>
   <tbody id="hrows"></tbody>
 </table>
 <div id="status"></div>
@@ -131,7 +148,8 @@ function render(d) {
     "</td></tr>").join("");
   document.getElementById("hrows").innerHTML = (d.history || []).map((r) => {
     const tok = r.usage ? fmtCtx(r.usage.p) + "/" + fmtCtx(r.usage.c) : "";
-    const ahead = r.ahead == null ? "" : r.ahead + " behind, " + r.busy;
+    const ahead = r.ahead == null ? "" :
+      r.ahead + " ahead, " + r.busy + " busy";
     return "<tr><td class=pos>" + fmtTime(r.ts) + "</td><td>" + esc(r.model) +
       "</td><td" + hlCls("user") + ">" + esc(r.user) +
       "</td><td" + hlCls("key") + ">" + esc(r.key) +
