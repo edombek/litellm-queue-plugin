@@ -14,6 +14,7 @@ Checks what core unit tests cannot:
   * the read-only dashboard runs inside the proxy and reports live state.
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -231,9 +232,10 @@ def test_model_queues_are_independent_and_skip_bypasses(stack):
     ev = stack.events()
     starts = {e["id"]: e for e in ev if e["ev"] == "start"}
     ends = {e["id"]: e["t"] for e in ev if e["ev"] == "end"}
-    # N1 started while N0 was still running -> different queues
-    assert starts["N1"]["t"] < ends["N0"] - 0.2
-    assert starts["N1"]["active"] >= 2
+    # N0 and N1 overlap in time (order of arrival is not guaranteed, they
+    # are independent queues) -> one of the two starts sees 2 active
+    assert starts["N1"]["t"] < ends["N0"] and starts["N0"]["t"] < ends["N1"]
+    assert max(starts["N0"]["active"], starts["N1"]["active"]) >= 2
 
     # (b) skip-model bypasses the queue: with queue-test-model saturated
     # (2 busy, 3rd waiting), the skipped model goes through immediately
@@ -281,4 +283,4 @@ def test_dashboard_serves_live_stats(stack):
     row = next(r_ for r_ in data["rows"] if r_["user"] == "dash")
     assert row["state"] == "running"
     assert row["key"] == "jwt"
-    assert row["session"] == "sess-42"
+    assert row["session"] == hashlib.sha256(b"sess-42").hexdigest()[:8]

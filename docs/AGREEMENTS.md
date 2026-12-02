@@ -59,7 +59,8 @@ proxy process, so `--num_workers 1` is mandatory.
 
 `http://<proxy>:QUEUE_UI_PORT/queue` — realtime page (SSE, ~1 s refresh):
 summary (slots/waiters) plus a table: queue position, user, sign-in label
-(`jwt` / `sk:alias`), session id, state (running/waiting), elapsed time.
+(`jwt` / `sk:alias`), session id (SHA-256 hash, the original id is never
+shown), state (running/waiting), elapsed time.
 **No authentication**, view-only: prompts and tokens are never shown. Data
 comes from `scheduler.snapshot()` in the same process.
 
@@ -75,7 +76,8 @@ comes from `scheduler.snapshot()` in the same process.
 - LiteLLM `sk-*` keys — stock proxy auth; in the queue such a user is
   identified by the key's `user_id`/alias;
 - session id for the dashboard: `metadata.session_id` in the request body,
-  fallback — proxy call id.
+  fallback — proxy call id; the dashboard shows only its SHA-256 hash
+  (first 8 chars).
 
 ## Consistency with other layers
 

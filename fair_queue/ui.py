@@ -10,20 +10,32 @@ Routes:
   GET /queue/events SSE stream, one snapshot per second
 
 No authentication by design: view-only statistics (model, user, key label,
-session id, state, elapsed time). Never exposes prompts or tokens.
+hashed session id, state, elapsed time). Session ids are shown as a short
+SHA-256 hash - enough to recognize a session, impossible to read the client's
+original id. Never exposes prompts or tokens.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
+from collections import deque
 from typing import Any, Callable
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 REFRESH_SECONDS = 1.0
+
+
+def _hash_session(session: str) -> str:
+    """Session ids are shown as a short hash: the dashboard can correlate
+    sessions across rows but never reveals the client's real id."""
+    if not session:
+        return ""
+    return hashlib.sha256(session.encode("utf-8")).hexdigest()[:8]
 
 _PAGE = """<!doctype html>
 <html lang="en">
@@ -50,14 +62,16 @@ _PAGE = """<!doctype html>
 <h1>LiteLLM request queue</h1>
 <div id="summary">connecting...</div>
 <table>
-  <thead><tr><th>#</th><th>Model</th><th>User</th><th>Key</th><th>Session</th>
-             <th>State</th><th>Time</th></tr></thead>
+  <thead><tr><th>#</th><th>Model</th><th>User</th><th>Key</th>
+             <th>Session (hash)</th><th>State</th><th>Time</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
 <div id="status"></div>
 <footer>View-only snapshot of the in-proxy request queues
 (one queue per queued model; capacity-limited slots, per-user FIFO,
-fair rotation by last success).</footer>
+fair rotation by last success). The # column is the predicted order in
+which waiting requests will start: the dispatcher skips users that are
+already running, so waiting rows are not grouped per user.</footer>
 <script>
 function fmt(s) {
   s = Math.round(s || 0);
@@ -95,8 +109,60 @@ connect();
 """
 
 
+def _predict(snap: dict) -> list[tuple[str, int]]:
+    """Predict the real start order of the waiting requests.
+
+    The queue is a list of USERS and the dispatcher skips a user that is
+    already running (strict one-request-per-user rule), so the waiters of
+    a busy user actually start AFTER the waiters of users queued behind
+    them. A plain per-user listing hides this. The simulation replays the
+    dispatch loop on the snapshot: scan users in queue order, take the
+    first one that is idle and has waiters; when no slot is free assume
+    the oldest running request finishes successfully - it moves that user
+    to the tail (fair rotation) and frees the slot.
+
+    Returns [(user, index-in-that-user's-waiting_detail), ...] in the
+    predicted start order.
+    """
+    users = {u["user"]: u for u in snap["users"]}
+    order = [u["user"] for u in snap["users"]]
+    waiters = {name: list(range(len(u["waiting_detail"])))
+               for name, u in users.items()}
+    running = {name: bool(u["running"]) for name, u in users.items()}
+    inflight, capacity = snap["inflight"], snap["capacity"]
+
+    # running requests finish oldest-start first; each started request
+    # completes after everything already running (FIFO completion guess)
+    finishing = deque(
+        sorted((n for n in order if running[n]),
+               key=lambda n: -(users[n]["running"] or {}).get("elapsed", 0))
+    )
+
+    predicted: list[tuple[str, int]] = []
+    while any(waiters[n] for n in order):
+        while inflight < capacity:
+            pick = next((n for n in order if waiters[n] and not running[n]),
+                        None)
+            if pick is None:
+                break
+            predicted.append((pick, waiters[pick].pop(0)))
+            running[pick] = True
+            inflight += 1
+            finishing.append(pick)
+        if finishing:
+            done = finishing.popleft()
+            running[done] = False
+            inflight -= 1
+            order.remove(done)
+            order.append(done)      # success -> tail of the user queue
+        else:
+            break                   # nothing can make progress
+    return predicted
+
+
 def _rows(model: str, scheduler: Any) -> list[dict]:
-    """Flatten one snapshot: running first, then waiting in queue order."""
+    """Flatten one snapshot: running first, then waiting in PREDICTED
+    start order (global position, not grouped per user)."""
     snap = scheduler.snapshot()
     rows = []
     for u in snap["users"]:
@@ -107,24 +173,23 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
                 "model": model,
                 "user": u["user"],
                 "key": info.get("key", ""),
-                "session": info.get("session", ""),
+                "session": _hash_session(info.get("session", "")),
                 "state": "running",
                 "seconds": u["running"]["elapsed"],
             })
-    pos = 1
-    for u in snap["users"]:
-        for w in u["waiting_detail"]:
-            info = w["info"] or {}
-            rows.append({
-                "pos": pos,
-                "model": model,
-                "user": u["user"],
-                "key": info.get("key", ""),
-                "session": info.get("session", ""),
-                "state": "waiting",
-                "seconds": w["waited"],
-            })
-            pos += 1
+    users = {u["user"]: u for u in snap["users"]}
+    for pos, (user, wi) in enumerate(_predict(snap), start=1):
+        w = users[user]["waiting_detail"][wi]
+        info = w["info"] or {}
+        rows.append({
+            "pos": pos,
+            "model": model,
+            "user": user,
+            "key": info.get("key", ""),
+            "session": _hash_session(info.get("session", "")),
+            "state": "waiting",
+            "seconds": w["waited"],
+        })
     return rows
 
 

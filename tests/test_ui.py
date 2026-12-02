@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from fair_queue.scheduler import FairScheduler
+from fair_queue.ui import _hash_session as _hash
 from fair_queue.ui import create_app
 
 
@@ -44,11 +45,46 @@ async def test_dashboard_stats_and_rows():
         run = next(r_ for r_ in data["rows"] if r_["state"] == "running")
         wait = next(r_ for r_ in data["rows"] if r_["state"] == "waiting")
         assert run["model"] == "model-a"
-        assert (run["user"], run["key"], run["session"]) == ("vasya", "jwt", "chat-7f")
-        assert (wait["user"], wait["session"], wait["pos"]) == ("petya", "doc-9", 1)
+        assert (run["user"], run["key"], run["session"]) == (
+            "vasya", "jwt", _hash("chat-7f"))
+        assert (wait["user"], wait["session"], wait["pos"]) == (
+            "petya", _hash("doc-9"), 1)
 
         page = await c.get("/queue")
         assert page.status_code == 200
         assert "LiteLLM request queue" in page.text
 
     await asyncio.gather(t1, t2)
+
+
+@pytest.mark.asyncio
+async def test_waiting_rows_in_predicted_start_order():
+    """One waiting user queued behind a busy user's backlog starts first:
+    the dispatcher skips running users, so # is the real start order."""
+    import asyncio
+
+    sched = FairScheduler(capacity=1)
+    app = create_app(lambda: {"model-a": sched})
+
+    async def req(user, session):
+        await sched.acquire(user, info={"session": session})
+        await asyncio.sleep(0.05)
+        sched.release(user, ok=True)
+
+    tasks = [asyncio.create_task(req("alice", "a0"))]  # takes the slot
+    await asyncio.sleep(0.01)
+    for user, s in [("bob", "b0"), ("alice", "a1"), ("alice", "a2")]:
+        tasks.append(asyncio.create_task(req(user, s)))
+        await asyncio.sleep(0.01)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://ui") as c:
+        data = (await c.get("/queue/stats")).json()
+        waiting = [(r["user"], r["session"], r["pos"])
+                   for r in data["rows"] if r["state"] == "waiting"]
+        # bob is queued AFTER alice's backlog but starts BEFORE it:
+        # alice is busy, so the dispatcher skips her
+        assert waiting == [("bob", _hash("b0"), 1), ("alice", _hash("a1"), 2),
+                           ("alice", _hash("a2"), 3)]
+
+    await asyncio.gather(*tasks)

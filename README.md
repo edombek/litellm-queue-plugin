@@ -97,7 +97,7 @@ config, worked example): [docs/config.md](docs/config.md).
 
 - LiteLLM keys (`sk-*`) keep working via stock proxy auth; such users are
   identified in the queue by their key `user_id`/alias.
-- Optional session id (shown on the dashboard): send
+- Optional session id (shown on the dashboard as its SHA-256 hash): send
   `"metadata": {"session_id": "..."}` in the request body; otherwise a short
   proxy call id is shown.
 
@@ -111,8 +111,8 @@ authentication, strictly view-only:
 
 - summary: slots busy, waiting count;
 - table: running requests first, then waiters **in actual queue order** —
-  position, user, sign-in label (`jwt` / `sk:alias`), session id, state,
-  elapsed time.
+  position, user, sign-in label (`jwt` / `sk:alias`), session id (SHA-256
+  hash, the real id is not shown), state, elapsed time.
 
 No prompts, no tokens, no controls.
 

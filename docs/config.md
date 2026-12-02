@@ -71,7 +71,8 @@ Behavior:
 | `QUEUE_UI_PORT` | `4001` | port of the read-only dashboard inside the proxy process; `0` disables the dashboard |
 
 The dashboard listens on `0.0.0.0:<port>` with no authentication (view-only:
-model, user, sign-in label, session id, state, times). Bypassed models
+model, user, sign-in label, session id (SHA-256 hash), state, times).
+Bypassed models
 (`QUEUE_SKIP_MODELS`) never appear there.
 
 ## Worked example
