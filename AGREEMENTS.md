@@ -1,80 +1,83 @@
-# Соглашения очереди запросов LiteLLM
+# LiteLLM request queue — agreements
 
-Реализация: плагин внутри LiteLLM proxy (`fair_queue/fair_queue_plugin.py`),
-планировщик — `fair_queue/scheduler.py`, дашборд — `fair_queue/ui.py`.
-Состояние очереди живёт в памяти одного процесса прокси, поэтому
-`--num_workers 1` обязателен.
+Implementation: a plugin inside the LiteLLM proxy
+(`fair_queue/fair_queue_plugin.py`), scheduler — `fair_queue/scheduler.py`,
+dashboard — `fair_queue/ui.py`. Queue state lives in the memory of a single
+proxy process, so `--num_workers 1` is mandatory.
 
-## Параметры
+## Parameters
 
-| Что | Значение | Где задавать |
+| What | Value | Where |
 |---|---|---|
-| Ёмкость (одновременных запросов к бэкенду) | `QUEUE_CAPACITY` (default 2) | env контейнера litellm |
-| Максимум ожидающих в очереди | `QUEUE_MAX_PENDING` (default 64) | env |
-| Потолок ожидания слота, сек | `QUEUE_WAIT_TIMEOUT` (default 900) | env |
-| Порт read-only дашборда | `QUEUE_UI_PORT` (default 4001, 0 = выключен) | env |
-| Секрет подписи JWT (HS256) | `JWT_SECRET` (без него JWT-вход выключен) | env |
-| Дополнительно: issuer / audience | `JWT_ISSUER`, `JWT_AUDIENCE` (опции) | env |
+| Capacity (concurrent backend requests) | `QUEUE_CAPACITY` (default 2) | litellm container env |
+| Max waiters in the queue | `QUEUE_MAX_PENDING` (default 64) | env |
+| Max wait for a slot, seconds | `QUEUE_WAIT_TIMEOUT` (default 900) | env |
+| Read-only dashboard port | `QUEUE_UI_PORT` (default 4001, 0 = off) | env |
+| JWT signing secret (HS256) | `JWT_SECRET` (JWT sign-in off without it) | env |
+| Extras: issuer / audience | `JWT_ISSUER`, `JWT_AUDIENCE` (optional) | env |
 
-## Правила планировщика
+## Scheduler rules
 
-1. **Ёмкость = `QUEUE_CAPACITY` слотов.** Больше N запросов одновременно к
-   бэкенду не уходит.
-2. **Один пользователь — максимум один запрос в работе.** Отсюда строгий FIFO
-   внутри пользователя: второй запрос не стартует, пока первый не завершён.
-   Иначе порядок запросов одного пользователя при N>1 гарантировать нельзя.
-3. **Очередь между пользователями** упорядочена по времени последнего УСПЕХА
-   (древний — ближе к началу):
-   - успех (`✓`) — пользователь переезжает в конец очереди;
-   - ошибка (`✗`) — `last_success` не обновляется, позиция не меняется;
-   - обрыв стрима клиентом посередине — слот освобождается, успехом не считается.
-4. **Новички** (без единого успеха, «last_success = -inf») стоят перед всеми
-   обслуженными, **между собой — в порядке поступления первого запроса**.
-5. Диспетчер при освобождении слота берёт голову очереди среди юзеров, у
-   которых есть ожидающий запрос и нет запроса в работе.
+1. **Capacity = `QUEUE_CAPACITY` slots.** Never more than N requests to the
+   backend at once.
+2. **One user holds at most one in-flight request.** Hence strict FIFO inside
+   a user: their second request does not start until the first finishes.
+   Otherwise, with N>1 slots, per-user request order cannot be guaranteed.
+3. **The queue between users** is ordered by last SUCCESS time (oldest ->
+   closer to the head):
+   - success (`✓`) — the user moves to the tail of the queue;
+   - error (`✗`) — `last_success` is not updated, position unchanged;
+   - client aborts a stream mid-body — the slot is released, not counted as
+     a success.
+4. **Newcomers** (no success yet, "last_success = -inf") stand before all
+   served users; among themselves **in first-request arrival order**.
+5. When a slot frees, the dispatcher takes the head of the queue among users
+   that have a waiting request and nothing in flight.
 
-## Завершение запроса (когда освобождается слот)
+## Request completion (when the slot is released)
 
-- **Не-стрим**: ответ получен полностью (`post_call_success` → `ok=True`) либо
-  ошибка/таймаут (`post_call_failure` → `ok=False`).
-- **Стрим**: слот держится до полного дочитывания потока
-  (`post_call_streaming_iterator_hook`); ошибка в середине → `ok=False`, обрыв
-  клиента → `ok=False`. `post_call_success` при `stream=true` слот НЕ отпускает.
-- Повторные release того же запроса — no-op (защита от двойных хуков).
-  Release привязан к acquire по rid в `metadata` запроса.
+- **Non-stream**: response fully received (`post_call_success` -> `ok=True`)
+  or error/timeout (`post_call_failure` -> `ok=False`).
+- **Stream**: the slot is held until the body is fully consumed
+  (`post_call_streaming_iterator_hook`); a mid-stream error -> `ok=False`,
+  client abort -> `ok=False`. `post_call_success` with `stream=true` does NOT
+  release the slot.
+- Repeated releases of the same request are no-ops (protection against double
+  hooks). Release is bound to its acquire by the rid stored in request
+  `metadata`.
 
-## Дашборд очереди
+## Queue dashboard
 
-`http://<proxy>:QUEUE_UI_PORT/queue` — realtime-страница (SSE, обновление ~1 c):
-сводка (слоты/ожидающие) и таблица: позиция в очереди, пользователь, способ
-входа (`jwt` / `sk:alias`), id сессии, состояние (running/waiting), время.
-Доступ **без ключа**, только просмотр: промпты и токены не показываются.
-Данные берутся из `scheduler.snapshot()` в том же процессе.
+`http://<proxy>:QUEUE_UI_PORT/queue` — realtime page (SSE, ~1 s refresh):
+summary (slots/waiters) plus a table: queue position, user, sign-in label
+(`jwt` / `sk:alias`), session id, state (running/waiting), elapsed time.
+**No authentication**, view-only: prompts and tokens are never shown. Data
+comes from `scheduler.snapshot()` in the same process.
 
-## Ошибки входа
+## Sign-in errors
 
-- Невалидный/просроченный JWT → `401` (до очереди).
-- Очередь полна или ожидание дольше `QUEUE_WAIT_TIMEOUT` → `503
-  overloaded_error` с `Retry-After: 1`.
+- Invalid/expired JWT -> `401` (before the queue).
+- Queue full or wait longer than `QUEUE_WAIT_TIMEOUT` -> `503 overloaded_error`
+  with `Retry-After: 1`.
 
-## Идентификация пользователя
+## User identification
 
-- `Authorization: Bearer <JWT>` (HS256, claim `sub` = id пользователя);
-- `sk-*` ключи LiteLLM — штатная авторизация прокси, в очереди юзер
-  идентифицируется по `user_id`/alias ключа;
-- session id для дашборда: `metadata.session_id` в теле запроса,
-  fallback — id вызова прокси.
+- `Authorization: Bearer <JWT>` (HS256, claim `sub` = user id);
+- LiteLLM `sk-*` keys — stock proxy auth; in the queue such a user is
+  identified by the key's `user_id`/alias;
+- session id for the dashboard: `metadata.session_id` in the request body,
+  fallback — proxy call id.
 
-## Согласованность с другими уровнями
+## Consistency with other layers
 
-- `max_parallel_requests` у деплоя = `QUEUE_CAPACITY` (страховка роутера);
-- admission-гейт прокси (`max_in_flight_requests_per_worker` и др.) обязан быть
-  больше очереди плагина (он не планировщик, а предохранитель);
-- ретраи роутера не меняют правил очереди: ошибка после ретраев — одна
-  неуспешная обработка, позиция юзера не меняется.
+- deployment `max_parallel_requests` = `QUEUE_CAPACITY` (router safety net);
+- the proxy's admission gate (`max_in_flight_requests_per_worker`, etc.) must
+  be larger than the plugin queue — it is a fuse, not a scheduler;
+- router retries do not change queue rules: an error after retries is one
+  unsuccessful request; the user's position does not change.
 
-## Ограничения
+## Limitations
 
-- Один экземпляр прокси; рестарт обнуляет очередь и истории успехов.
-- Масштабирование на несколько прокси требует переноса состояния в Redis
-  (интерфейс `acquire/release` сохранится).
+- single proxy instance; a restart clears the queue and success history;
+- scaling to several proxies requires moving state to Redis
+  (the `acquire/release` interface stays the same).

@@ -4,7 +4,7 @@
 конкурентностью. Запросы ждут в одной очереди прокси, а не перегружают бэкенд,
 и порядок ожидания честный между пользователями.
 
-Правила (полная спецификация — [AGREEMENTS.md](AGREEMENTS.md)):
+Правила (полная спецификация — [AGREEMENTS.ru.md](AGREEMENTS.ru.md)):
 
 - **N слотов всего** (`QUEUE_CAPACITY`) — не более N одновременных запросов к
   бэкенду;
@@ -29,7 +29,7 @@
 
 ```
 litellm-queue-plugin/
-├── AGREEMENTS.md          правила очереди (спецификация)
+├── AGREEMENTS.ru.md       правила очереди (спецификация)
 ├── fair_queue/
 │   ├── scheduler.py       ядро FairScheduler (без зависимости от litellm)
 │   ├── fair_queue_plugin.py  хуки LiteLLM: auth, pre/post-call, streaming

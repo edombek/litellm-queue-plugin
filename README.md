@@ -27,7 +27,7 @@ State lives in the memory of one proxy process — run with `--num_workers 1`.
 
 ```
 litellm-queue-plugin/
-├── AGREEMENTS.md          queue rules (spec, Russian)
+├── AGREEMENTS.md          queue rules (spec; Russian: AGREEMENTS.ru.md)
 ├── fair_queue/
 │   ├── scheduler.py       core FairScheduler (no litellm dependency)
 │   ├── fair_queue_plugin.py  LiteLLM hooks: auth, pre/post-call, streaming
