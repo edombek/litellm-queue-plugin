@@ -33,5 +33,45 @@
 Опционально: опубликуйте порт `QUEUE_UI_PORT` для read-only дашборда
 (без авторизации, только просмотр).
 
+### Зависимости при работе через Docker Compose
+
+Плагин импортирует только `jwt` (PyJWT), `fastapi` и `uvicorn`. Все три входят
+в `litellm[proxy]`, а значит уже есть в официальном образе прокси. При
+стандартной установке **ничего дополнительно ставить не нужно** — достаточно
+смонтировать `fair_queue/` в контейнер:
+
+```yaml
+services:
+  litellm:
+    image: ghcr.io/berriai/litellm:main-stable   # в проде фиксируйте точный тег
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./queue-plugin/fair_queue:/app/fair_queue:ro
+```
+
+Если у плагина появится зависимость, которой в образе нет, — не `pip install`
+на старте контейнера (невоспроизводимо и теряется при рестарте), а тонкий
+производный образ:
+
+```dockerfile
+# litellm-ext/Dockerfile
+FROM ghcr.io/berriai/litellm:main-stable
+RUN pip install --no-cache-dir <новая-зависимость>
+```
+
+```yaml
+services:
+  litellm:
+    build: ./litellm-ext      # вместо "image:"
+    volumes:
+      - ./queue-plugin/fair_queue:/app/fair_queue:ro
+```
+
+Замечания:
+- в production фиксируйте базовый образ конкретным тегом версии: `main-stable`
+  смещается и меняет набор зависимостей под вами;
+- то же для локального запуска через venv: `pip install "litellm[proxy]"` уже
+  даёт всё, что нужно плагину.
+
 Переменные окружения, примеры JWT и правила очереди — в
 [README.ru.md](../README.ru.md) и [AGREEMENTS.ru.md](AGREEMENTS.ru.md).

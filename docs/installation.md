@@ -33,5 +33,46 @@ Mandatory items for the plugin to work:
 Optional: expose `QUEUE_UI_PORT` for the read-only dashboard
 (no authentication, view-only).
 
+### Dependencies under Docker Compose
+
+The plugin imports only `jwt` (PyJWT), `fastapi` and `uvicorn`. All three are
+dependencies of `litellm[proxy]`, which the official proxy image already
+ships. So with the standard setup
+**nothing needs to be installed** - mounting `fair_queue/` into the container
+is enough:
+
+```yaml
+services:
+  litellm:
+    image: ghcr.io/berriai/litellm:main-stable   # pin a concrete tag in prod
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./queue-plugin/fair_queue:/app/fair_queue:ro
+```
+
+If the plugin ever grows a dependency that is NOT in the image, do not
+`pip install` at container start (non-reproducible, lost on restart) - build a
+thin derived image instead:
+
+```dockerfile
+# litellm-ext/Dockerfile
+FROM ghcr.io/berriai/litellm:main-stable
+RUN pip install --no-cache-dir <the-new-package>
+```
+
+```yaml
+services:
+  litellm:
+    build: ./litellm-ext      # replaces "image:"
+    volumes:
+      - ./queue-plugin/fair_queue:/app/fair_queue:ro
+```
+
+Notes:
+- pin the base image to a concrete version tag in production; `main-stable`
+  moves and changes the dependency set under you;
+- the same applies to local/venv runs: `pip install "litellm[proxy]"` already
+  provides everything the plugin needs.
+
 Environment variables, JWT examples and queue rules: see the
 [README](../README.md) and [AGREEMENTS.md](AGREEMENTS.md).
