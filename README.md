@@ -32,7 +32,8 @@ State lives in the memory of one proxy process — run with `--num_workers 1`.
 litellm-queue-plugin/
 ├── docs/
 │   ├── AGREEMENTS.md         queue rules (spec; RU: AGREEMENTS.ru.md)
-│   └── installation.md       mandatory setup steps (RU: installation.ru.md)
+│   ├── installation.md       mandatory setup steps (RU: installation.ru.md)
+│   └── config.md             full settings reference (RU: config.ru.md)
 ├── fair_queue/
 │   ├── scheduler.py          core FairScheduler (no litellm dependency)
 │   ├── fair_queue_plugin.py  LiteLLM hooks: auth, pre/post-call, streaming
@@ -80,6 +81,9 @@ Keep the deployment's `max_parallel_requests` equal to `QUEUE_CAPACITY` as a
 router-level safety net. The proxy's admission gate
 (`max_in_flight_requests_per_worker`, ...) must be *larger* than the plugin
 queue — it is a fuse, not a scheduler.
+
+Full settings reference (every variable, defaults, interaction with proxy
+config, worked example): [docs/config.md](docs/config.md).
 
 ## Sign-in and identity
 

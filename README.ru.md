@@ -34,7 +34,8 @@ English: [docs/AGREEMENTS.md](docs/AGREEMENTS.md)):
 litellm-queue-plugin/
 ├── docs/
 │   ├── AGREEMENTS.ru.md      правила очереди (спецификация)
-│   └── installation.ru.md    обязательные шаги установки
+│   ├── installation.ru.md    обязательные шаги установки
+│   └── config.ru.md          полный справочник настроек
 ├── fair_queue/
 │   ├── scheduler.py          ядро FairScheduler (без зависимости от litellm)
 │   ├── fair_queue_plugin.py  хуки LiteLLM: auth, pre/post-call, streaming
@@ -107,6 +108,9 @@ general_settings:
 Держите `max_parallel_requests` у деплоя равным `QUEUE_CAPACITY` — страховка
 роутера. Admission-гейт прокси (`max_in_flight_requests_per_worker`, ...)
 обязан быть **больше** очереди плагина: это предохранитель, а не планировщик.
+
+Полный справочник настроек (все переменные, defaults, взаимодействие с конфигом
+прокси, пример): [docs/config.ru.md](docs/config.ru.md).
 
 ## Вход и идентичность
 
