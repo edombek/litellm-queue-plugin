@@ -55,6 +55,9 @@ async def test_dashboard_stats_and_rows():
         page = await c.get("/queue")
         assert page.status_code == 200
         assert "LiteLLM request queue" in page.text
+        # guard: backslashes inside _PAGE (a python-triple-quoted string) are
+        # silently eaten - they once produced invalid JS ("title="" ...)
+        assert "\\" not in page.text
 
     await asyncio.gather(t1, t2)
 

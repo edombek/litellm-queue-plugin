@@ -143,9 +143,9 @@ function render(d) {
         esc(ahead) +
       "</td><td>" + (r.stream ? "yes" : "") +
       "</td><td class=ctx>" + tok +
-      "</td><td class=" + (r.ok ? "run>done" : "err>error") +
-        (r.err ? " title=\"" + esc(r.err) + "\"" : "") + ">" +
-        (r.ok ? "" : esc(String(r.err || "").slice(0, 30))) +
+      "</td><td class=" + (r.ok ? "run" : "err") +
+        (r.ok ? "" : " title='" + esc(r.err || "") + "'") + ">" +
+        (r.ok ? "done" : esc(String(r.err || "").slice(0, 30))) +
       "</td></tr>";
   }).join("");
 }
