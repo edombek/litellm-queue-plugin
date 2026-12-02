@@ -1,0 +1,37 @@
+# Установка
+
+Обязательные пункты для работы плагина:
+
+1. **LiteLLM proxy >= 1.112** (используются `custom_auth`, post-call и
+   streaming iterator хуки) **с `--num_workers 1`** — состояние очереди живёт
+   в памяти процесса; N воркеров умножат число слотов в N раз.
+2. **Пакет `fair_queue/` должен быть импортируем прокси** — например,
+   смонтируйте его в `/app/fair_queue` в контейнере или скопируйте. Строить нечего;
+   из внешних зависимостей только `pyjwt`, а `fastapi`/`uvicorn` уже есть в
+   `litellm[proxy]` (отдельно: `pip install pyjwt`).
+3. **Обе строки в `config.yaml`**:
+
+   ```yaml
+   litellm_settings:
+     callbacks: fair_queue.fair_queue_plugin.proxy_handler_instance
+
+   general_settings:
+     custom_auth: fair_queue.fair_queue_plugin.custom_auth
+   ```
+
+   Без `callbacks` очереди просто нет; без `custom_auth` недоступен только
+   JWT-вход (очередь продолжает работать по идентичностям `sk-*`).
+4. **Согласованные числа ёмкости везде**:
+   `QUEUE_CAPACITY` == `max_parallel_requests` деплоя == реальная
+   конкурентность бэкенда; admission-гейт прокси
+   (`max_in_flight_requests_per_worker`) обязан быть БОЛЬШЕ
+   `QUEUE_CAPACITY + QUEUE_MAX_PENDING`.
+5. **`JWT_SECRET` задан** — если клиенты входят по JWT (HS256). Токены клиентов
+   должны быть подписаны именно этим секретом, иначе они уйдут в штатную
+   авторизацию и будут отвергнуты.
+
+Опционально: опубликуйте порт `QUEUE_UI_PORT` для read-only дашборда
+(без авторизации, только просмотр).
+
+Переменные окружения, примеры JWT и правила очереди — в
+[README.ru.md](../README.ru.md) и [AGREEMENTS.ru.md](AGREEMENTS.ru.md).

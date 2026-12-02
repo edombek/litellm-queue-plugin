@@ -4,8 +4,11 @@
 конкурентностью. Запросы ждут в одной очереди прокси, а не перегружают бэкенд,
 и порядок ожидания честный между пользователями.
 
-Правила (полная спецификация — [AGREEMENTS.ru.md](AGREEMENTS.ru.md)):
+Правила (полная спецификация — [docs/AGREEMENTS.ru.md](docs/AGREEMENTS.ru.md),
+English: [docs/AGREEMENTS.md](docs/AGREEMENTS.md)):
 
+- **очередь своя на каждую модель** — область действия настраивается
+  (`QUEUE_MODELS` / `QUEUE_SKIP_MODELS`); пропускаемые модели идут напрямую;
 - **N слотов всего** (`QUEUE_CAPACITY`) — не более N одновременных запросов к
   бэкенду;
 - **строгий FIFO внутри пользователя** — максимум один запрос юзера в работе,
@@ -29,18 +32,24 @@
 
 ```
 litellm-queue-plugin/
-├── AGREEMENTS.ru.md       правила очереди (спецификация)
+├── docs/
+│   ├── AGREEMENTS.ru.md      правила очереди (спецификация)
+│   └── installation.ru.md    обязательные шаги установки
 ├── fair_queue/
-│   ├── scheduler.py       ядро FairScheduler (без зависимости от litellm)
+│   ├── scheduler.py          ядро FairScheduler (без зависимости от litellm)
 │   ├── fair_queue_plugin.py  хуки LiteLLM: auth, pre/post-call, streaming
-│   └── ui.py              read-only дашборд реального времени
+│   └── ui.py                 read-only дашборд реального времени
 └── tests/
-    ├── test_scheduler.py  юнит-тесты ядра (покрытие сценариев)
-    ├── test_ui.py         тесты дашборда
-    ├── test_e2e.py        живой прокси + мок-бэкенд (по запросу)
-    ├── mock_backend.py    мок /v1/chat/completions (задержки/ошибки/стрим)
-    └── e2e_config.yaml    конфиг прокси для e2e-прогона
+    ├── test_scheduler.py     юнит-тесты ядра (покрытие сценариев)
+    ├── test_ui.py            тесты дашборда
+    ├── test_e2e.py           живой прокси + мок-бэкенд (по запросу)
+    ├── mock_backend.py       мок /v1/chat/completions (задержки/ошибки/стрим)
+    └── e2e_config.yaml       конфиг прокси для e2e-прогона
 ```
+
+Установка — обязательные предварительные условия:
+[docs/installation.ru.md](docs/installation.ru.md)
+(English: [docs/installation.md](docs/installation.md)).
 
 ## Установка
 
@@ -84,8 +93,11 @@ general_settings:
 
 | Переменная | Default | Значение |
 |---|---|---|
-| `QUEUE_CAPACITY` | 2 | слотов конкурентности бэкенда |
-| `QUEUE_MAX_PENDING` | 64 | максимум ожидающих в очереди |
+| `QUEUE_CAPACITY` | 2 | слотов конкурентности на квуемую модель |
+| `QUEUE_MODEL_CAPACITY` | — | override по моделям, `"name:4,other:1"` |
+| `QUEUE_MODELS` | `*` | model_names, которые квить (через запятую) |
+| `QUEUE_SKIP_MODELS` | — | model_names, идущие мимо очереди |
+| `QUEUE_MAX_PENDING` | 64 | максимум ожидающих (на модель) |
 | `QUEUE_WAIT_TIMEOUT` | 900 | потолок ожидания слота, сек |
 | `QUEUE_UI_PORT` | 4001 | порт дашборда (`0` — выключен) |
 | `JWT_SECRET` | — | секрет HS256 для JWT-входа клиентов |

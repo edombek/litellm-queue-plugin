@@ -4,8 +4,11 @@ A fair request queue inside the LiteLLM proxy for backends with limited
 concurrency. Requests wait in one in-proxy queue instead of overloading the
 backend, and the waiting order is fair between users.
 
-Rules (full spec in [AGREEMENTS.md](AGREEMENTS.md), Russian):
+Rules (full spec in [docs/AGREEMENTS.md](docs/AGREEMENTS.md), Russian:
+[docs/AGREEMENTS.ru.md](docs/AGREEMENTS.ru.md)):
 
+- **one queue per model** — scope is configurable (`QUEUE_MODELS` /
+  `QUEUE_SKIP_MODELS`); skipped models pass straight through;
 - **N slots total** (`QUEUE_CAPACITY`) — never more than N simultaneous
   backend requests;
 - **strict FIFO inside a user** — at most one in-flight request per user, so a
@@ -27,43 +30,23 @@ State lives in the memory of one proxy process — run with `--num_workers 1`.
 
 ```
 litellm-queue-plugin/
-├── AGREEMENTS.md          queue rules (spec; Russian: AGREEMENTS.ru.md)
+├── docs/
+│   ├── AGREEMENTS.md         queue rules (spec; RU: AGREEMENTS.ru.md)
+│   └── installation.md       mandatory setup steps (RU: installation.ru.md)
 ├── fair_queue/
-│   ├── scheduler.py       core FairScheduler (no litellm dependency)
+│   ├── scheduler.py          core FairScheduler (no litellm dependency)
 │   ├── fair_queue_plugin.py  LiteLLM hooks: auth, pre/post-call, streaming
-│   └── ui.py              read-only realtime dashboard
+│   └── ui.py                 read-only realtime dashboard
 └── tests/
-    ├── test_scheduler.py  core unit tests (scenario coverage)
-    ├── test_ui.py         dashboard tests
-    ├── test_e2e.py        live proxy + mock backend (opt-in)
-    ├── mock_backend.py    mock /v1/chat/completions (latency/error/stream)
-    └── e2e_config.yaml    proxy config used by the E2E run
+    ├── test_scheduler.py     core unit tests (scenario coverage)
+    ├── test_ui.py            dashboard tests
+    ├── test_e2e.py           live proxy + mock backend (opt-in)
+    ├── mock_backend.py       mock /v1/chat/completions (latency/error/stream)
+    └── e2e_config.yaml       proxy config used by the E2E run
 ```
 
-## Installation
-
-Mandatory items for the plugin to work:
-
-1. **LiteLLM proxy >= 1.112** (uses `custom_auth`, post-call and streaming
-   iterator hooks) **running with `--num_workers 1`** — queue state lives in
-   process memory; N workers would multiply the slots N times.
-2. **The `fair_queue/` package on the proxy's import path** — e.g. mount it to
-   `/app/fair_queue` in the container, or copy it in. There is nothing to
-   build; the only external dependency is `pyjwt`, and `fastapi`/`uvicorn`
-   already come with `litellm[proxy]` (standalone: `pip install pyjwt`).
-3. **Both `config.yaml` entries wired up** (see below): `litellm_settings.callbacks`
-   — without it the queue simply is not active; `general_settings.custom_auth` —
-   without it only JWT sign-in is unavailable (the queue still works for
-   `sk-*` identities).
-4. **Consistent capacity numbers everywhere**:
-   `QUEUE_CAPACITY` == deployment `max_parallel_requests` == real backend
-   concurrency; the proxy admission gate (`max_in_flight_requests_per_worker`)
-   must be GREATER than `QUEUE_CAPACITY + QUEUE_MAX_PENDING`.
-5. **`JWT_SECRET`** set — if clients sign in with JWT tokens (HS256). Client
-   tokens must be signed with this exact secret, otherwise they fall through
-   to stock auth and get rejected.
-
-Optional: expose `QUEUE_UI_PORT` for the read-only dashboard.
+Installation — mandatory prerequisites: [docs/installation.md](docs/installation.md)
+(Russian: [docs/installation.ru.md](docs/installation.ru.md)).
 
 ## Wiring into LiteLLM
 
@@ -82,8 +65,11 @@ Proxy env:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `QUEUE_CAPACITY` | 2 | backend concurrency slots |
-| `QUEUE_MAX_PENDING` | 64 | max queued waiters |
+| `QUEUE_CAPACITY` | 2 | backend concurrency slots per queued model |
+| `QUEUE_MODEL_CAPACITY` | — | per-model override, `"name:4,other:1"` |
+| `QUEUE_MODELS` | `*` | model_names to queue (comma-separated) |
+| `QUEUE_SKIP_MODELS` | — | model_names that bypass the queue |
+| `QUEUE_MAX_PENDING` | 64 | max queued waiters (per model) |
 | `QUEUE_WAIT_TIMEOUT` | 900 | max wait for a slot, seconds |
 | `QUEUE_UI_PORT` | 4001 | dashboard port (`0` disables it) |
 | `JWT_SECRET` | — | HS256 secret for client JWT sign-in |

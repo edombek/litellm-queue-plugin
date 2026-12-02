@@ -9,7 +9,10 @@ proxy process, so `--num_workers 1` is mandatory.
 
 | What | Value | Where |
 |---|---|---|
-| Capacity (concurrent backend requests) | `QUEUE_CAPACITY` (default 2) | litellm container env |
+| Default capacity (slots per model) | `QUEUE_CAPACITY` (default 2) | litellm container env |
+| Per-model capacity | `QUEUE_MODEL_CAPACITY="name:4,other:1"` | env |
+| Models to queue | `QUEUE_MODELS` (default `*` = all) | env |
+| Models bypassing the queue | `QUEUE_SKIP_MODELS` (wins over `*`) | env |
 | Max waiters in the queue | `QUEUE_MAX_PENDING` (default 64) | env |
 | Max wait for a slot, seconds | `QUEUE_WAIT_TIMEOUT` (default 900) | env |
 | Read-only dashboard port | `QUEUE_UI_PORT` (default 4001, 0 = off) | env |
@@ -18,8 +21,14 @@ proxy process, so `--num_workers 1` is mandatory.
 
 ## Scheduler rules
 
-1. **Capacity = `QUEUE_CAPACITY` slots.** Never more than N requests to the
-   backend at once.
+0. **One queue per model** (keyed by the proxy config `model_name`). Scope:
+   `QUEUE_MODELS` (models to queue, default `*`) and `QUEUE_SKIP_MODELS`
+   (models that bypass the queue; wins over the include list). Bypassed
+   models pass through untouched and are absent from the dashboard. Queue
+   capacity per model: `QUEUE_MODEL_CAPACITY`, falling back to
+   `QUEUE_CAPACITY`. All rules below apply within a single model queue.
+1. **Capacity = the model's slots.** Never more than N requests to that
+   model's backend at once.
 2. **One user holds at most one in-flight request.** Hence strict FIFO inside
    a user: their second request does not start until the first finishes.
    Otherwise, with N>1 slots, per-user request order cannot be guaranteed.

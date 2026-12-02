@@ -10,7 +10,7 @@ from fair_queue.ui import create_app
 @pytest.mark.asyncio
 async def test_dashboard_stats_and_rows():
     sched = FairScheduler(capacity=1)
-    app = create_app(sched)
+    app = create_app(lambda: {"model-a": sched})
 
     # one request running, one waiting
     acquired = asyncio_task = None  # noqa - readability
@@ -35,13 +35,15 @@ async def test_dashboard_stats_and_rows():
         r = await c.get("/queue/stats")
         assert r.status_code == 200
         data = r.json()
-        assert data["capacity"] == 1 and data["inflight"] == 1
-        assert data["pending"] == 1
+        assert data["models"] == [
+            {"model": "model-a", "capacity": 1, "inflight": 1, "pending": 1}
+        ]
 
         by_state = {row["state"] for row in data["rows"]}
         assert by_state == {"running", "waiting"}
         run = next(r_ for r_ in data["rows"] if r_["state"] == "running")
         wait = next(r_ for r_ in data["rows"] if r_["state"] == "waiting")
+        assert run["model"] == "model-a"
         assert (run["user"], run["key"], run["session"]) == ("vasya", "jwt", "chat-7f")
         assert (wait["user"], wait["session"], wait["pos"]) == ("petya", "doc-9", 1)
 

@@ -1,15 +1,16 @@
-"""Read-only realtime dashboard for the fair queue.
+"""Read-only realtime dashboard for the fair queue(s).
 
 Runs INSIDE the LiteLLM proxy process (started lazily by the plugin), so it
-reads the scheduler state directly - no polling of external APIs.
+reads scheduler state directly - no polling of external APIs. One queue exists
+per queued model; the page shows them all.
 
 Routes:
   GET /queue        HTML page (auto-refresh via SSE)
   GET /queue/stats  JSON snapshot
   GET /queue/events SSE stream, one snapshot per second
 
-No authentication by design: view-only statistics (user, key label, session
-id, state, elapsed time). Never exposes prompts or tokens.
+No authentication by design: view-only statistics (model, user, key label,
+session id, state, elapsed time). Never exposes prompts or tokens.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
@@ -34,7 +35,7 @@ _PAGE = """<!doctype html>
          background: #101418; color: #d8dee4; margin: 2rem; }
   h1 { font-size: 1.1rem; font-weight: 600; }
   #summary { color: #8b949e; margin-bottom: 1rem; }
-  table { border-collapse: collapse; width: 100%; max-width: 900px; }
+  table { border-collapse: collapse; width: 100%; max-width: 1000px; }
   th, td { text-align: left; padding: .35rem .7rem;
            border-bottom: 1px solid #21262d; }
   th { color: #8b949e; font-weight: 500; }
@@ -49,25 +50,28 @@ _PAGE = """<!doctype html>
 <h1>LiteLLM request queue</h1>
 <div id="summary">connecting...</div>
 <table>
-  <thead><tr><th>#</th><th>User</th><th>Key</th><th>Session</th>
+  <thead><tr><th>#</th><th>Model</th><th>User</th><th>Key</th><th>Session</th>
              <th>State</th><th>Time</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
 <div id="status"></div>
-<footer>View-only snapshot of the in-proxy request queue
-(capacity-limited slots, per-user FIFO, fair rotation by last success).</footer>
+<footer>View-only snapshot of the in-proxy request queues
+(one queue per queued model; capacity-limited slots, per-user FIFO,
+fair rotation by last success).</footer>
 <script>
 function fmt(s) {
   s = Math.round(s || 0);
   return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 }
 function render(d) {
-  document.getElementById("summary").textContent =
-    "slots " + d.inflight + "/" + d.capacity + " busy - waiting: " + d.pending;
+  document.getElementById("summary").textContent = d.models.map((m) =>
+    m.model + ": " + m.inflight + "/" + m.capacity +
+    " busy, waiting " + m.pending).join(" - ");
   const esc = (x) => String(x ?? "").replace(/[&<>"]/g,
     (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
   document.getElementById("rows").innerHTML = d.rows.map((r) =>
-    "<tr><td class=pos>" + (r.pos ?? "") + "</td><td>" + esc(r.user) +
+    "<tr><td class=pos>" + (r.pos ?? "") + "</td><td>" + esc(r.model) +
+    "</td><td>" + esc(r.user) +
     "</td><td>" + esc(r.key) + "</td><td>" + esc(r.session) +
     "</td><td class=" + (r.state === "running" ? "run>running" : "wait>waiting") +
     "</td><td>" + fmt(r.seconds) + (r.state === "running" ? " in work" : " waiting") +
@@ -91,8 +95,8 @@ connect();
 """
 
 
-def _rows(scheduler: Any) -> list[dict]:
-    """Flatten the snapshot: running first, then waiting in queue order."""
+def _rows(model: str, scheduler: Any) -> list[dict]:
+    """Flatten one snapshot: running first, then waiting in queue order."""
     snap = scheduler.snapshot()
     rows = []
     for u in snap["users"]:
@@ -100,6 +104,7 @@ def _rows(scheduler: Any) -> list[dict]:
             info = u["running"]["info"] or {}
             rows.append({
                 "pos": None,
+                "model": model,
                 "user": u["user"],
                 "key": info.get("key", ""),
                 "session": info.get("session", ""),
@@ -112,6 +117,7 @@ def _rows(scheduler: Any) -> list[dict]:
             info = w["info"] or {}
             rows.append({
                 "pos": pos,
+                "model": model,
                 "user": u["user"],
                 "key": info.get("key", ""),
                 "session": info.get("session", ""),
@@ -122,18 +128,22 @@ def _rows(scheduler: Any) -> list[dict]:
     return rows
 
 
-def create_app(scheduler: Any) -> FastAPI:
+def create_app(schedulers_provider: Callable[[], dict[str, Any]]) -> FastAPI:
+    """schedulers_provider returns {model_name: FairScheduler} on each call."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     def stats() -> dict:
-        snap = scheduler.snapshot()
-        return {
-            "capacity": snap["capacity"],
-            "inflight": snap["inflight"],
-            "pending": snap["pending"],
-            "rows": _rows(scheduler),
-            "ts": time.time(),
-        }
+        models, rows = [], []
+        for name, sched in sorted(schedulers_provider().items()):
+            snap = sched.snapshot()
+            models.append({
+                "model": name,
+                "capacity": snap["capacity"],
+                "inflight": snap["inflight"],
+                "pending": snap["pending"],
+            })
+            rows.extend(_rows(name, sched))
+        return {"models": models, "rows": rows, "ts": time.time()}
 
     @app.get("/queue")
     async def page() -> HTMLResponse:

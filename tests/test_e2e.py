@@ -57,7 +57,8 @@ class Stack:
         self.log_path = str(tmp_path / "mock.jsonl")
         env = {**os.environ, "PYTHONPATH": PKG_PARENT,
                "JWT_SECRET": JWT_SECRET, "LITELLM_MASTER_KEY": MASTER_KEY,
-               "MOCK_LOG": self.log_path, "QUEUE_UI_PORT": str(UI_PORT)}
+               "MOCK_LOG": self.log_path, "QUEUE_UI_PORT": str(UI_PORT),
+               "QUEUE_SKIP_MODELS": "skip-model"}
         self.mock = subprocess.Popen(
             [os.path.join(VENV_BIN, "python"),
              os.path.join(HERE, "mock_backend.py")],
@@ -111,10 +112,10 @@ class Stack:
         return out
 
 
-def _post(rid, user, *, dur=0.3, token=None, key=None, stream=False, fail=False,
-          results=None, session=None):
+def _post(rid, user, *, model="queue-test-model", dur=0.3, token=None, key=None,
+          stream=False, fail=False, results=None, session=None):
     content = f"u={user}&id={rid}&d={dur}" + ("&fail=1" if fail else "")
-    body = {"model": "queue-test-model",
+    body = {"model": model,
             "messages": [{"role": "user", "content": content}],
             "stream": stream}
     if session:
@@ -214,6 +215,56 @@ def test_error_response_passes_through(stack):
     assert r2.status_code == 200
 
 
+def test_model_queues_are_independent_and_skip_bypasses(stack):
+    # (a) two models run concurrently: capacity is per model queue
+    th = [
+        threading.Thread(target=lambda: _post("N0", "n0", dur=0.6, token=_jwt("n0"))),
+        threading.Thread(target=lambda: _post("N1", "n1", model="second-model",
+                                              dur=0.6, token=_jwt("n1"))),
+    ]
+    for t in th:
+        t.start()
+    time.sleep(0.1)
+    for t in th:
+        t.join()
+
+    ev = stack.events()
+    starts = {e["id"]: e for e in ev if e["ev"] == "start"}
+    ends = {e["id"]: e["t"] for e in ev if e["ev"] == "end"}
+    # N1 started while N0 was still running -> different queues
+    assert starts["N1"]["t"] < ends["N0"] - 0.2
+    assert starts["N1"]["active"] >= 2
+
+    # (b) skip-model bypasses the queue: with queue-test-model saturated
+    # (2 busy, 3rd waiting), the skipped model goes through immediately
+    th = [
+        threading.Thread(target=lambda: _post("P0", "p0", dur=0.6, token=_jwt("p0"))),
+        threading.Thread(target=lambda: _post("P1", "p1", dur=0.6, token=_jwt("p1"))),
+    ]
+    for t in th:
+        t.start()
+    time.sleep(0.1)
+    th.append(threading.Thread(
+        target=lambda: _post("P2", "p2", dur=0.2, token=_jwt("p2"))))  # waits in queue
+    th[-1].start()
+    time.sleep(0.1)
+    r = _post("P3", "p3", model="skip-model", dur=0.1, token=_jwt("p3"))
+    for t in th:
+        t.join()
+    assert r.status_code == 200
+
+    ev = stack.events()
+    starts = {e["id"]: e["t"] for e in ev if e["ev"] == "start"}
+    ends = {e["id"]: e["t"] for e in ev if e["ev"] == "end"}
+    # the skipped request finished while the queued one had not even started
+    assert ends["P3"] < starts["P2"]
+    # and the dashboard shows only queued models (skip-model has no queue)
+    data = httpx.get(f"http://127.0.0.1:{UI_PORT}/queue/stats", timeout=5).json()
+    queued = {m["model"] for m in data["models"]}
+    assert "skip-model" not in queued
+    assert {"queue-test-model", "second-model"} <= queued
+
+
 def test_dashboard_serves_live_stats(stack):
     # fire a slow request in the background, then read the dashboard
     th = threading.Thread(
@@ -225,7 +276,8 @@ def test_dashboard_serves_live_stats(stack):
     th.join()
     assert r.status_code == 200
     data = r.json()
-    assert data["capacity"] == 2
+    models = {m["model"] for m in data["models"]}
+    assert "queue-test-model" in models
     row = next(r_ for r_ in data["rows"] if r_["user"] == "dash")
     assert row["state"] == "running"
     assert row["key"] == "jwt"

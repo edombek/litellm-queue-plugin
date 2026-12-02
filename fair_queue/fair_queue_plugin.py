@@ -1,19 +1,29 @@
 """Fair request queue plugin for the LiteLLM proxy (tested on litellm 1.112).
 
+One queue per model. Which models are queued is configurable:
+  QUEUE_MODELS        comma-separated model_names to queue; "*" = all
+                      (default "*")
+  QUEUE_SKIP_MODELS   comma-separated model_names to bypass the queue
+                      (wins over QUEUE_MODELS)
+  QUEUE_MODEL_CAPACITY  per-model slots: "name:4,other:1"
+                      (fallback: QUEUE_CAPACITY)
+
 Hooks:
   custom_auth                             - JWT sign-in (sub -> user_id);
                                             sk-* keys delegate to stock auth.
-  async_pre_call_hook                     - acquire() before the request
-                                            reaches the backend.
+  async_pre_call_hook                     - acquire() on the model's queue
+                                            before the request reaches the
+                                            backend; bypassed models pass
+                                            through untouched.
   async_post_call_success_hook            - release(ok=True) for non-stream.
   async_post_call_failure_hook            - release(ok=False).
   async_post_call_streaming_iterator_hook - streams hold the slot until the
                                             body is fully consumed; an abort
                                             releases with ok=False.
 
-Configuration (env of the litellm container):
-  QUEUE_CAPACITY        backend concurrency slots (default 2)
-  QUEUE_MAX_PENDING     max queued waiters (default 64)
+Other configuration (env of the litellm container):
+  QUEUE_CAPACITY        default slots per queued model (default 2)
+  QUEUE_MAX_PENDING     max queued waiters per model (default 64)
   QUEUE_WAIT_TIMEOUT    max wait for a slot, seconds (default 900)
   QUEUE_UI_PORT         read-only dashboard port (default 4001, 0 = disabled)
   JWT_SECRET            HS256 secret (JWT sign-in disabled without it)
@@ -45,8 +55,8 @@ from .ui import create_app
 
 logger = logging.getLogger("fair_queue")
 
-# key in data["metadata"] tagging each request with a one-of-a-kind rid so a
-# release always lands on the acquire that granted it
+# key in data["metadata"] tagging each queued request with a one-of-a-kind rid
+# so a release always lands on the acquire (and the model queue) that granted it
 RID_KEY = "fair_queue_rid"
 
 # how long a registry entry may live if no post-hook ever fired (seconds)
@@ -60,20 +70,68 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_list(name: str) -> set[str]:
+    return {m.strip() for m in os.getenv(name, "").split(",") if m.strip()}
+
+
+def _env_capacities() -> dict[str, int]:
+    """Parse "name:4,other:1" into {name: 4, other: 1}."""
+    out: dict[str, int] = {}
+    for pair in os.getenv("QUEUE_MODEL_CAPACITY", "").split(","):
+        if ":" in pair:
+            name, _, cap = pair.partition(":")
+            try:
+                out[name.strip()] = int(cap.strip())
+            except ValueError:
+                logger.warning("fair_queue: bad QUEUE_MODEL_CAPACITY entry %r", pair)
+    return out
+
+
 class FairQueueHandler(CustomLogger):
     def __init__(self) -> None:
         super().__init__()
-        capacity = _env_int("QUEUE_CAPACITY", 2)
-        max_pending = _env_int("QUEUE_MAX_PENDING", 64)
-        wait_timeout = float(_env_int("QUEUE_WAIT_TIMEOUT", 900))
-        self.scheduler = FairScheduler(
-            capacity=capacity,
-            max_pending=max_pending,
-            wait_timeout=wait_timeout,
-        )
-        # rid -> (user, monotonic ts): requests currently holding a slot
-        self._acquired: "dict[str, tuple[str, float]]" = {}
+        self.capacity_default = _env_int("QUEUE_CAPACITY", 2)
+        self.max_pending = _env_int("QUEUE_MAX_PENDING", 64)
+        self.wait_timeout = float(_env_int("QUEUE_WAIT_TIMEOUT", 900))
+        self.model_capacity = _env_capacities()
+        self.include_models = _env_list("QUEUE_MODELS")      # empty -> "*"
+        self.skip_models = _env_list("QUEUE_SKIP_MODELS")
+        if not self.include_models:
+            self.include_models = {"*"}
+
+        # one FairScheduler per queued model_name, created lazily
+        self.schedulers: dict[str, FairScheduler] = {}
+        # rid -> (user, monotonic ts, model_name): requests holding a slot
+        self._acquired: dict[str, tuple[str, float, str]] = {}
         self._ui_task: Optional[asyncio.Task] = None
+
+    # -------------------------------------------------------------- scoping
+
+    def _should_queue(self, model: str) -> bool:
+        if model in self.skip_models:
+            return False
+        if "*" in self.include_models:
+            return True
+        return model in self.include_models
+
+    def _scheduler_for(self, model: str) -> FairScheduler:
+        sched = self.schedulers.get(model)
+        if sched is None:
+            sched = FairScheduler(
+                capacity=self.model_capacity.get(model, self.capacity_default),
+                max_pending=self.max_pending,
+                wait_timeout=self.wait_timeout,
+            )
+            self.schedulers[model] = sched
+        return sched
+
+    def get_schedulers(self) -> dict[str, FairScheduler]:
+        """Currently live queues (for the dashboard)."""
+        # pre-register explicitly listed models so they show up even when idle
+        for model in self.include_models:
+            if model != "*":
+                self._scheduler_for(model)
+        return dict(self.schedulers)
 
     # -------------------------------------------------------------- helpers
 
@@ -131,28 +189,37 @@ class FairQueueHandler(CustomLogger):
         )
 
     def _release(self, request_data: Any, user_api_key_dict: Any, ok: bool) -> None:
-        """Release exactly one acquire, matched by rid; user-based fallback."""
+        """Release exactly one acquire on the right model queue, by rid."""
         rid = self._rid(request_data)
         if rid is not None:
             entry = self._acquired.pop(rid, None)
             if entry is None:
                 return  # this request never held a slot (or was released)
-            self.scheduler.release(entry[0], ok=ok)
+            user, _, model = entry
+            sched = self.schedulers.get(model)
+            if sched is not None:
+                sched.release(user, ok=ok)
             return
+        # fallback (rid lost): release on whichever queue holds this user
         user = self._user_of(user_api_key_dict)
-        if user:  # scheduler.release is a guarded no-op when nothing is held
-            self.scheduler.release(user, ok=ok)
+        if not user:
+            return
+        for sched in self.schedulers.values():
+            if sched.release(user, ok=ok):
+                break
 
     def _purge_stale(self) -> None:
         """Safety net for leaked registry entries when no post-hook fired."""
         deadline = time.monotonic() - _REGISTRY_TTL
-        for rid in [r for r, (_, ts) in self._acquired.items() if ts < deadline]:
-            user, _ = self._acquired.pop(rid)
+        for rid in [r for r, (_, ts, _) in self._acquired.items() if ts < deadline]:
+            user, _, model = self._acquired.pop(rid)
             logger.warning(
-                "fair_queue: releasing stale slot for user=%s rid=%s",
-                user, rid[:8],
+                "fair_queue: releasing stale slot for user=%s model=%s rid=%s",
+                user, model, rid[:8],
             )
-            self.scheduler.release(user, ok=False)
+            sched = self.schedulers.get(model)
+            if sched is not None:
+                sched.release(user, ok=False)
 
     def _ensure_ui(self) -> None:
         """Lazily start the read-only dashboard (same event loop)."""
@@ -163,7 +230,7 @@ class FairQueueHandler(CustomLogger):
             import uvicorn
 
             cfg = uvicorn.Config(
-                create_app(self.scheduler),
+                create_app(self.get_schedulers),
                 host="0.0.0.0",
                 port=port,
                 log_level="warning",
@@ -179,6 +246,11 @@ class FairQueueHandler(CustomLogger):
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         self._purge_stale()
         self._ensure_ui()
+
+        model = str(data.get("model") or "")
+        if not self._should_queue(model):
+            return data  # bypass: no rid marker, no slot
+
         user = self._user_of(user_api_key_dict)
         if user is None:
             raise HTTPException(
@@ -192,13 +264,15 @@ class FairQueueHandler(CustomLogger):
             "session": self._session_of(data, rid),
             "rid": rid[:8],
         }
+        sched = self._scheduler_for(model)
 
         try:
-            await self.scheduler.acquire(user, info=info)
+            await sched.acquire(user, info=info)
         except QueueFullError as e:
             raise HTTPException(
                 status_code=503,
-                detail={"error": {"type": "overloaded_error", "message": str(e)}},
+                detail={"error": {"type": "overloaded_error",
+                                  "message": f"{model}: {e}"}},
                 headers={"Retry-After": "1"},
             ) from e
         except QueueWaitTimeoutError as e:
@@ -207,17 +281,17 @@ class FairQueueHandler(CustomLogger):
                 detail={
                     "error": {
                         "type": "overloaded_error",
-                        "message": f"queue wait timeout: {e}",
+                        "message": f"{model} queue wait timeout: {e}",
                     }
                 },
                 headers={"Retry-After": "1"},
             ) from e
 
-        self._acquired[rid] = (user, time.monotonic())
-        snap = self.scheduler.snapshot()
+        self._acquired[rid] = (user, time.monotonic(), model)
+        snap = sched.snapshot()
         logger.debug(
-            "fair_queue: start user=%s inflight=%s pending=%s order=%s",
-            user, snap["inflight"], snap["pending"], snap["order"],
+            "fair_queue: start model=%s user=%s inflight=%s pending=%s order=%s",
+            model, user, snap["inflight"], snap["pending"], snap["order"],
         )
         return data
 
