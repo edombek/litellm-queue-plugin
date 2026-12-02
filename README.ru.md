@@ -94,9 +94,9 @@ general_settings:
 
 | Переменная | Default | Значение |
 |---|---|---|
-| `QUEUE_CAPACITY` | 2 | слотов конкурентности на квуемую модель |
+| `QUEUE_CAPACITY` | 2 | слотов конкурентности на каждую модель в очереди |
 | `QUEUE_MODEL_CAPACITY` | — | override по моделям, `"name:4,other:1"` |
-| `QUEUE_MODELS` | `*` | model_names, которые квить (через запятую) |
+| `QUEUE_MODELS` | `*` | model_names, которые ставятся в очередь (через запятую) |
 | `QUEUE_SKIP_MODELS` | — | model_names, идущие мимо очереди |
 | `QUEUE_MAX_PENDING` | 64 | максимум ожидающих (на модель) |
 | `QUEUE_WAIT_TIMEOUT` | 900 | потолок ожидания слота, сек |

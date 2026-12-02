@@ -35,9 +35,9 @@ general_settings:
 
 | Переменная | Default | Значение |
 |---|---|---|
-| `QUEUE_CAPACITY` | `2` | слотов для каждой квуемой модели (если нет override) |
+| `QUEUE_CAPACITY` | `2` | слотов для каждой модели в очереди (если нет override) |
 | `QUEUE_MODEL_CAPACITY` | *(пусто)* | override по моделям, формат `"name:4,other:1"` |
-| `QUEUE_MODELS` | `*` | model_names через запятую, которые квить; `*` = все |
+| `QUEUE_MODELS` | `*` | model_names через запятую, которые ставятся в очередь; `*` = все |
 | `QUEUE_SKIP_MODELS` | *(пусто)* | model_names через запятую, идущие мимо очереди (побеждает `QUEUE_MODELS`) |
 | `QUEUE_MAX_PENDING` | `64` | максимум ожидающих в очереди модели; дальше — мгновенный 503 |
 | `QUEUE_WAIT_TIMEOUT` | `900` | максимум секунд ожидания слота; затем 503 |
@@ -77,11 +77,11 @@ general_settings:
 ## Пример целиком
 
 Два бэкенда — сервер llama с 2 слотами и GPU-нода с 4 слотами; хостед-модель
-квить нельзя:
+в очередь ставить нельзя:
 
 ```yaml
 # environment сервиса litellm в docker-compose
-- QUEUE_CAPACITY=4                    # по умолчанию для всех квуемых
+- QUEUE_CAPACITY=4                    # по умолчанию для всех моделей в очереди
 - QUEUE_MODEL_CAPACITY=llama-box:2
 - QUEUE_SKIP_MODELS=hosted-embeddings
 - QUEUE_MAX_PENDING=64
