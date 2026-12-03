@@ -246,6 +246,28 @@ async def test_snapshot_carries_observation_info():
 # --------------------------------------------------- parked positions (reconnect)
 
 @pytest.mark.asyncio
+async def test_identical_retry_takes_over_ghost_waiter():
+    """The real-world case: the client's connection died but the server did
+    not notice (the waiter keeps its place); the client reconnects and sends
+    the same request. The retry takes over the old entry - the ghost is
+    cancelled, the queue place and order are kept, no double queuing."""
+    sched = FairScheduler(capacity=1)
+    log = []
+    tA = await _spawn(sched, log, "A", 0.25)               # holds the slot
+    tB = await _spawn(sched, log, "B", 0.05, key="fb")     # waiter to ghost
+    tC = await _spawn(sched, log, "C", 0.05, key="fc")     # queues behind B
+    await asyncio.sleep(STEP)
+    tB2 = await _spawn(sched, log, "B", 0.05, key="fb")    # identical retry
+    await asyncio.sleep(STEP)
+    assert tB.cancelled()                                  # ghost cancelled
+    b = next(u for u in sched.snapshot()["users"] if u["user"] == "B")
+    assert b["waiting"] == 1                               # no double entry
+    await asyncio.gather(tA, tB2, tC)
+    starts = [e[1] for e in log if e[0] == "start"]
+    assert starts == ["A", "B", "C"]                       # B kept its place
+
+
+@pytest.mark.asyncio
 async def test_parked_position_survives_disconnect_and_retry_reattaches():
     """Client vanishes while waiting -> the entry stays parked (place held);
     an identical retry (same key) continues from that place, not the tail."""

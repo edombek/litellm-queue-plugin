@@ -48,17 +48,21 @@ proxy process, so `--num_workers 1` is mandatory.
    served users; among themselves **in first-request arrival order**.
 5. When a slot frees, the dispatcher takes the head of the queue among users
    that have a waiting request and nothing in flight.
-6. **A client disconnect does not throw the request to the tail.**
-   - *while waiting*: the entry stays **parked** in the queue for
-     `QUEUE_PARK_TTL` seconds (default 120, `0` disables). It keeps its
-     place in the ordering but cannot be granted a slot - capacity is never
-     idled for an absent client, later live waiters are served meanwhile.
-     An identical retry (same body fingerprint: model + messages + tools)
-     from the same queue group **reattaches to the parked entry** and
-     continues from the same place. After the TTL the park is dropped.
-   - *mid-request*: the slot is released immediately, and since an abort
-     is not a success (rule 3) the group keeps its place in the global
-     rotation - its retry is served in the old turn.
+6. **A client disconnect does not throw the request to the tail, and a
+   retry never queues twice.** The same request (body fingerprint: model
+   + messages + tools) arriving again **takes over** the queued entry of
+   its predecessor instead of queueing a second time:
+   - if the predecessor is still queued but its caller is a ghost of a
+     dead connection (the server did not notice the drop), the ghost is
+     cancelled and the retry continues from the same place;
+   - if the position was parked (caller cancelled while waiting; held
+     for `QUEUE_PARK_TTL` seconds, default 120, `0` disables), the retry
+     reattaches to it. Capacity is never idled for an absent client -
+     later live waiters are served meanwhile; after the TTL the park is
+     dropped;
+   - *mid-request* disconnect: the slot is released immediately, and
+     since an abort is not a success (rule 3) the group keeps its place
+     in the global rotation - its retry is served in the old turn.
 
 ## Request completion (when the slot is released)
 

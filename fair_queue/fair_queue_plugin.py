@@ -456,8 +456,7 @@ class FairQueueHandler(CustomLogger):
                 "seconds": None,
                 "ahead": info["ahead"], "busy": info["busy"],
                 "stream": info["stream"], "usage": None, "ok": False,
-                "err": "client disconnected while waiting "
-                       "(queue position parked)",
+                "err": "client disconnected while waiting",
             })
             raise
 

@@ -164,10 +164,12 @@ class FairScheduler:
         `info` is an optional observability dict (key, session, rid...) that
         shows up in snapshot() and therefore in the web dashboard.
 
-        `key` (when set and park_ttl is on) preserves the queue position if
-        the caller vanishes (client disconnect cancels the request): the
-        entry stays in the queue as "parked" and an identical acquire with
-        the same key reattaches to it instead of going to the tail.
+        `key` identifies the request body (fingerprint). A second acquire
+        with the same key for the same group takes over the queued entry
+        instead of queueing twice: a parked position is reactivated, a
+        still-waiting one replaces its caller (the old caller is cancelled -
+        it is a ghost of a dead connection). With park_ttl set, a caller
+        cancelled while waiting leaves the entry parked for that long.
 
         Raises QueueFullError when the queue is full, QueueWaitTimeoutError
         after wait_timeout, asyncio.CancelledError when the caller is gone
@@ -176,12 +178,23 @@ class FairScheduler:
         """
         st = self._get_or_create(user)
         entry = None
-        if key is not None and self.park_ttl is not None:
+        fut = None
+        if key is not None:
+            # the same request arriving again (client retried after a drop):
+            # take over the existing entry - parked or still waiting. When it
+            # is still waiting, the old caller is cancelled: it was (or is
+            # about to become) a ghost of a dead connection.
             entry = next(
-                (e for e in st.waiters
-                 if e.get("key") == key and e.get("parked_at") is not None),
-                None,
-            )
+                (e for e in st.waiters if e.get("key") == key), None)
+            if entry is not None:
+                fut = asyncio.get_running_loop().create_future()
+                old_fut = entry["fut"]
+                entry["fut"] = fut
+                entry["parked_at"] = None
+                if info:
+                    entry["info"] = dict(info)
+                if not old_fut.done():
+                    old_fut.cancel()
         if entry is None:
             if self.max_pending is not None and self._pending >= self.max_pending:
                 raise QueueFullError(f"queue is full ({self.max_pending} waiting)")
@@ -191,14 +204,6 @@ class FairScheduler:
                      "parked_at": None}
             st.waiters.append(entry)
             self._pending += 1
-        else:
-            # reattach: take over the parked entry's place and give it a
-            # live future
-            fut = asyncio.get_running_loop().create_future()
-            entry["fut"] = fut
-            entry["parked_at"] = None
-            if info:
-                entry["info"] = dict(info)
         self._dispatch()
 
         try:
@@ -207,6 +212,13 @@ class FairScheduler:
             else:
                 await fut
         except (asyncio.CancelledError, asyncio.TimeoutError, TimeoutError) as exc:
+            if entry["fut"] is not fut:
+                # an identical retry took over this entry: the new caller
+                # owns it now - never park or remove it from here
+                if not isinstance(exc, asyncio.CancelledError):
+                    raise QueueWaitTimeoutError(
+                        f"waited longer than {self.wait_timeout}s") from exc
+                raise
             granted = fut.done() and not fut.cancelled()
             if not granted:
                 if (isinstance(exc, asyncio.CancelledError) and key is not None
