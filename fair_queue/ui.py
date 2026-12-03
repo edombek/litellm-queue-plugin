@@ -50,9 +50,10 @@ _PAGE = """<!doctype html>
   table { border-collapse: collapse; width: 100%; max-width: 1000px; }
   th, td { text-align: left; padding: .35rem .7rem;
            border-bottom: 1px solid #21262d; }
-  th { color: #8b949e; font-weight: 500; }
+  th { color: #8b949e; font-weight: 500; vertical-align: top; }
   #hist thead tr.sub th { font-size: .72rem; color: #6e7681;
-                          font-weight: 400; padding-top: 0; }
+                          font-weight: 400; padding-top: 0;
+                          vertical-align: top; }
   .run  { color: #3fb950; }
   .wait { color: #d29922; }
   .err  { color: #f85149; }
