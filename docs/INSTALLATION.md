@@ -33,6 +33,18 @@ Mandatory items for the plugin to work:
 Optional: expose `QUEUE_UI_PORT` for the read-only dashboard
 (no authentication, view-only).
 
+Optional: `QUEUE_CSV_LOG=/data/queue_logs/queue-history.csv` appends every
+finished request to a file.  Mount a host folder for it and make it writable
+by the **container's** user, not the host's: the official proxy image runs as
+uid 65532, so after creating the folder do
+
+```bash
+docker exec -u root litellm chown 65532:65532 /data/queue_logs
+```
+
+If the directory is not writable, the plugin logs one warning per write and
+the queue itself keeps working - only the file stays empty.
+
 ### Dependencies under Docker Compose
 
 The plugin imports only `jwt` (PyJWT), `fastapi` and `uvicorn`. All three are
