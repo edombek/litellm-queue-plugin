@@ -51,6 +51,8 @@ _PAGE = """<!doctype html>
   th, td { text-align: left; padding: .35rem .7rem;
            border-bottom: 1px solid #21262d; }
   th { color: #8b949e; font-weight: 500; }
+  #hist thead tr.sub th { font-size: .72rem; color: #6e7681;
+                          font-weight: 400; padding-top: 0; }
   .run  { color: #3fb950; }
   .wait { color: #d29922; }
   .err  { color: #f85149; }
@@ -80,25 +82,30 @@ _PAGE = """<!doctype html>
 waiting for a slot &middot; Work: time holding the slot &middot; Queue at
 arrival: how many requests were already waiting ("N ahead") and how many
 slots were busy ("X/Y busy") when this request entered the queue &middot;
-Strm: streaming request &middot; Tokens p/c: prompt/completion tokens
-reported by the backend &middot; Speed p/d: prefill and decode speed in
-tokens/s measured by the backend &middot; Cache: share of the prompt the
+Strm: streaming request &middot; Tokens: how many tokens the prompt and
+the answer took (counted by the backend) &middot; Speed, t/s: how fast the
+backend read the prompt (prefill) and wrote the answer (decode) &middot;
+Cache: share of the prompt the
 backend served from its KV cache &middot; VRAM hit: share of the model's
 expert lookups answered from graphics memory (+N% pci = read over the bus,
 slower) &middot; Result: done or error (hover for message)</div>
-<table>
-  <thead><tr><th title="finish time (browser clock)">Time</th>
-             <th>Model</th><th id="h-user">User</th>
-             <th id="h-key">Key</th><th id="h-session">Session (hash)</th>
-             <th title="seconds waiting for a slot">Wait</th>
-             <th title="seconds holding the slot">Work</th>
-             <th title="queue situation when the request arrived: N requests ahead / X of Y slots busy">Queue at arrival</th>
-             <th title="streaming request">Strm</th>
-             <th title="prompt/completion tokens per backend usage report">Tokens p/c</th>
-             <th title="prefill/decode speed, tokens per second (backend-measured)">Speed p/d</th>
-             <th title="share of the prompt the backend took from its KV cache">Cache</th>
-             <th title="share of the model's expert lookups the backend served straight from VRAM; +N% pci = read over the bus instead (backend-reported, empty without QUEUE_BACKEND_STATS_URL)">VRAM hit</th>
-             <th title="done, or error with message on hover">Result</th></tr></thead>
+<table id="hist">
+  <thead><tr><th rowspan=2 title="finish time (browser clock)">Time</th>
+             <th rowspan=2>Model</th><th rowspan=2 id="h-user">User</th>
+             <th rowspan=2 id="h-key">Key</th><th rowspan=2 id="h-session">Session (hash)</th>
+             <th rowspan=2 title="seconds waiting for a slot">Wait</th>
+             <th rowspan=2 title="seconds holding the slot">Work</th>
+             <th rowspan=2 title="queue situation when the request arrived: N requests ahead / X of Y slots busy">Queue at arrival</th>
+             <th rowspan=2 title="streaming request">Strm</th>
+             <th colspan=2 title="tokens counted by the backend: the prompt and the answer">Tokens</th>
+             <th colspan=2 title="tokens per second measured by the backend: reading the prompt (prefill) and writing the answer (decode)">Speed, t/s</th>
+             <th rowspan=2 title="share of the prompt the backend took from its KV cache">Cache</th>
+             <th rowspan=2 title="share of the model's expert lookups the backend served straight from VRAM; +N% pci = read over the bus instead (backend-reported, empty without QUEUE_BACKEND_STATS_URL)">VRAM hit</th>
+             <th rowspan=2 title="done, or error with message on hover">Result</th></tr>
+        <tr class=sub><th title="prompt tokens">prompt</th>
+            <th title="generated (completion) tokens">answer</th>
+            <th title="prefill: how fast the backend read the prompt">prefill</th>
+            <th title="decode: how fast it wrote the answer">decode</th></tr></thead>
   <tbody id="hrows"></tbody>
 </table>
 <div id="status"></div>
@@ -150,11 +157,11 @@ function render(d) {
     "</td><td>" + fmt(r.seconds) +
     "</td></tr>").join("");
   document.getElementById("hrows").innerHTML = (d.history || []).map((r) => {
-    const tok = r.usage ? fmtCtx(r.usage.p) + "/" + fmtCtx(r.usage.c) : "";
-    const spd = (r.spd_pre != null && r.spd_dec != null) ?
-      Math.round(r.spd_pre) + "/" + Math.round(r.spd_dec) : "";
+    const num = (v) => v == null ? "" : fmtCtx(v);
     const ch = (r.usage && r.usage.cached != null && r.usage.p) ?
       Math.round(100 * r.usage.cached / r.usage.p) + "%" : "";
+    const rpref = r.spd_pre == null ? "" : Math.round(r.spd_pre);
+    const rdec = r.spd_dec == null ? "" : Math.round(r.spd_dec);
     const vram = r.hit == null ? "" :
       (100 * r.hit).toFixed(1) + "%" +
       (r.pcie ? " +" + Math.round(100 * r.pcie) + " pci" : "");
@@ -169,8 +176,10 @@ function render(d) {
       "</td><td class=ctx title='waiting ahead / busy slots at arrival'>" +
         esc(ahead) +
       "</td><td>" + (r.stream ? "yes" : "") +
-      "</td><td class=ctx>" + tok +
-      "</td><td class=ctx title='prefill/decode tokens per second'>" + spd +
+      "</td><td class=ctx title='prompt tokens'>" + num(r.usage && r.usage.p) +
+      "</td><td class=ctx title='completion tokens'>" + num(r.usage && r.usage.c) +
+      "</td><td class=ctx title='prompt tokens per second'>" + rpref +
+      "</td><td class=ctx title='completion tokens per second'>" + rdec +
       "</td><td class=ctx title='prompt tokens served from KV cache'>" + ch +
       "</td><td class=ctx title='expert lookups answered from VRAM'>" + vram +
       "</td><td class=" + (r.ok ? "run" : "err") +

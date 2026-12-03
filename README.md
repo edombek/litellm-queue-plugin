@@ -140,8 +140,8 @@ predicted start order** (the simulator matches the dispatcher):
 | `Work` | seconds holding the slot (stream: until the last chunk) |
 | `Queue at arrival` | `N ahead, X/Y busy` — queue situation at arrival: N already waiting, X of Y slots busy |
 | `Strm` | streaming request (`stream: true`) |
-| `Tokens p/c` | prompt / completion tokens reported by the backend |
-| `Speed p/d` | prefill / decode speed in tokens/s measured by the backend (Strata `timings`; empty for backends that don't report it) |
+| `Tokens`: `prompt` / `answer` | tokens counted by the backend: the size of the prompt and the length of the answer |
+| `Speed, t/s`: `prefill` / `decode` | tokens per second measured by the backend: how fast it read the prompt (prefill) and how fast it wrote the answer (decode); empty for backends that don't report it (Strata `timings`) |
 | `Cache` | % of the prompt the backend served from its KV cache (context reuse; low % = full re-prefill, slower) |
 | `VRAM hit` | % of the model's expert lookups the backend answered straight from graphics memory (`+N% pci` = the rest read over the bus, slower); needs `QUEUE_BACKEND_STATS_URL` |
 | `Result` | `done` or the error message (hover for the full text) |
