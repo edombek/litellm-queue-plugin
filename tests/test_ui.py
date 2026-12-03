@@ -98,6 +98,38 @@ async def test_waiting_rows_in_predicted_start_order():
 
 
 @pytest.mark.asyncio
+async def test_row_order_running_then_numbered_then_parked():
+    """One table for all queues: every running request first (whatever its
+    model), then numbered waiters, parked positions at the very bottom."""
+    first = FairScheduler(capacity=1, park_ttl=60)
+    second = FairScheduler(capacity=1, park_ttl=60)
+    keep = [asyncio.create_task(first.acquire("alice", {"user": "alice"})),
+            asyncio.create_task(second.acquire("frank", {"user": "frank"}))]
+    await asyncio.sleep(0.05)
+    asyncio.create_task(first.acquire("gina", {"user": "gina"}))
+    ghost = asyncio.create_task(
+        first.acquire("erin", {"user": "erin"}, key="fp-erin"))
+    await asyncio.sleep(0.05)
+    ghost.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await ghost
+
+    app = create_app(lambda: {"model-a": first, "model-b": second})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ui") as c:
+        rows = (await c.get("/queue/stats")).json()["rows"]
+    for task in keep:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    assert [(r["user"], r["state"]) for r in rows] == [
+        ("alice", "running"), ("frank", "running"),
+        ("gina", "waiting"), ("erin", "parked")]
+    assert [r["pos"] for r in rows] == [None, None, 1, None]
+
+
+@pytest.mark.asyncio
 async def test_parked_position_is_listed_without_a_number():
     """A waiter whose client dropped keeps its place: it must show up in the
     table (state parked, no predicted #) - it cannot start on its own."""

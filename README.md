@@ -126,15 +126,16 @@ authentication, strictly view-only.
 *Rendered from the real page with synthetic data: the users, sessions and
 requests in this picture are made up.*
 
-**Live table** — current requests, running first, then waiters **in
-predicted start order** (the simulator matches the dispatcher):
+**Live table** — current requests in one list across all queues: every
+running request first, then waiters **in predicted start order** (the
+simulator matches the dispatcher), then parked positions at the bottom:
 
 | Column | Meaning |
 |---|---|
-| `#` | predicted start position (running rows have none) |
+| `#` | predicted start position inside that model's queue (two models can each show a `#1`); running and parked rows have none |
 | `Model` | queue this request belongs to |
 | `User` / `Key` / `Session` | who the request is from; the column matching `QUEUE_GROUP_BY` is highlighted (session ids as SHA-256 hash) |
-| `State` | `running` (holds a slot) / `waiting` / `parked` (position kept after a client drop) |
+| `State` | `running` (holds a slot) / `waiting` / `parked` (client dropped, the place is held for a retry until `QUEUE_PARK_TTL` expires) |
 | `Time` | running: time in work; waiting: time in queue |
 
 **History table** — the last `QUEUE_HISTORY_LIMIT` completed requests:

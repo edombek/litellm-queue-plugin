@@ -47,9 +47,12 @@ _PAGE = """<!doctype html>
          background: #101418; color: #d8dee4; margin: 2rem; }
   h1 { font-size: 1.1rem; font-weight: 600; }
   #summary { color: #8b949e; margin-bottom: 1rem; }
-  table { border-collapse: collapse; width: 100%; max-width: 1500px; }
-  th, td { text-align: left; padding: .35rem .7rem;
-           border-bottom: 1px solid #21262d; }
+  table { border-collapse: collapse; width: 100%; max-width: 1800px; }
+  th, td { text-align: left; padding: .3rem .55rem;
+           border-bottom: 1px solid #21262d;
+           /* 17 columns must not fold into each other: a cell keeps its
+              text on one line, the page scrolls sideways if it must */
+           white-space: nowrap; }
   th { color: #8b949e; font-weight: 500; vertical-align: top; }
   #hist thead tr.sub th { font-size: .72rem; color: #6e7681;
                           font-weight: 400; padding-top: 0;
@@ -82,7 +85,7 @@ _PAGE = """<!doctype html>
 <h1>LiteLLM request queue</h1>
 <div id="summary">connecting...</div>
 <table>
-  <thead><tr><th title="predicted order in which waiting requests will start">#</th>
+  <thead><tr><th title="predicted start position inside that model's queue (each queued model numbers its own line); parked rows have no number, their place is held for a retry">#</th>
              <th>Model</th><th id="th-user" title="queue identity (see highlighted column)">User</th>
              <th id="th-key">Key</th><th id="th-session">Session (hash)</th>
              <th>State</th><th title="running: time in work; waiting: time in queue">Time</th></tr></thead>
@@ -111,7 +114,7 @@ slower) &middot; Result: done or error (hover for message)</div>
              <th colspan=2 title="tokens counted by the backend: the prompt and the answer">Tokens</th>
              <th colspan=2 title="tokens per second measured by the backend: reading the prompt (prefill) and writing the answer (decode)">Speed, t/s</th>
              <th rowspan=2 title="share of the prompt the backend took from its KV cache">Cache</th>
-             <th rowspan=2 title="share of the model's expert lookups the backend served straight from VRAM; +N% pci = read over the bus instead (backend-reported, empty without QUEUE_BACKEND_STATS_URL)">VRAM hit</th>
+             <th rowspan=2 class=vram title="share of the model's expert lookups the backend served straight from VRAM; +N% pci = the rest read over the bus instead (backend-reported, empty without QUEUE_BACKEND_STATS_URL)">VRAM hit</th>
              <th rowspan=2 title="done, or error with message on hover">Result</th></tr>
         <tr class=sub><th title="requests already waiting when this one arrived">ahead</th>
             <th title="slots busy when this one arrived (busy / total)">busy</th>
@@ -124,9 +127,13 @@ slower) &middot; Result: done or error (hover for message)</div>
 <div id="status"></div>
 <footer>View-only snapshot of the in-proxy request queues
 (one queue per queued model; capacity-limited slots, per-group FIFO,
-fair rotation by last success). The # column is the predicted order in
-which waiting requests will start. The highlighted column is the queue
-identity (QUEUE_GROUP_BY). Session ids are shown as SHA-256 hashes.</footer>
+fair rotation by last success). Rows are ordered: running first, then
+waiting, then parked. The # column is the predicted start position inside
+that model's queue, so two models can both show a #1. A parked row has no
+#: its client dropped, the place in line is held for a retry until
+QUEUE_PARK_TTL expires, and it gets its number back when the retry
+attaches. The highlighted column is the queue identity (QUEUE_GROUP_BY).
+Session ids are shown as SHA-256 hashes.</footer>
 <script>
 function fmt(s) {
   s = Math.round(s || 0);
@@ -175,7 +182,7 @@ function render(d) {
     const rdec = r.spd_dec == null ? "" : Math.round(r.spd_dec);
     const vram = r.hit == null ? "" :
       (100 * r.hit).toFixed(1) + "%" +
-      (r.pcie ? " +" + Math.round(100 * r.pcie) + " pci" : "");
+      (r.pcie > 0 ? " +" + (100 * r.pcie).toFixed(1) + "% pci" : "");
     return "<tr><td class=pos>" + fmtTime(r.ts) + "</td><td>" + esc(r.model) +
       "</td><td" + hlCls("user") + ">" + esc(r.user) +
       "</td><td" + hlCls("key") + ">" + esc(r.key) +
@@ -192,7 +199,7 @@ function render(d) {
       "</td><td class=ctx title='prompt tokens per second'>" + rpref +
       "</td><td class=ctx title='completion tokens per second'>" + rdec +
       "</td><td class=ctx title='prompt tokens served from KV cache'>" + ch +
-      "</td><td class=ctx title='expert lookups answered from VRAM'>" + vram +
+      "</td><td class='ctx vram' title='expert lookups answered from VRAM'>" + vram +
       "</td><td class=" + (r.ok ? "run" : "err") +
         (r.ok ? "" : " title='" + esc(r.err || "") + "'") + ">" +
         (r.ok ? "done" : esc(String(r.err || "").slice(0, 30))) +
@@ -353,6 +360,16 @@ def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                 "pending": snap["pending"],
             })
             rows.extend(_rows(name, sched))
+        # one table for all queues: running first (whatever their model), then
+        # the waiters in their predicted start order (every queued model
+        # numbers its own line), parked positions at the very bottom
+        rank = {"running": 0, "waiting": 1, "parked": 2}
+        rows.sort(key=lambda r: (
+            rank.get(r["state"], 9),
+            r["model"],
+            -r["seconds"] if r["state"] == "running"
+            else (r["pos"] if r["pos"] is not None else 9999),
+        ))
         now = time.time()
         history = []
         if history_provider is not None:
