@@ -159,7 +159,7 @@ by line without holding the table in memory.  With
 `QUEUE_BACKEND_STATS_URL` set, a line is written once the backend numbers
 have been joined (within ~45 s), so `vram_hit` is filled there too.
 
-Columns: `time, ts, model, group, user, key, session, stream, wait_s,
+Columns: `time` (UTC) / `ts` (epoch), then model, group, user, key, session, stream, wait_s,
 work_s, ahead, busy, prompt_tokens, completion_tokens, cached_tokens,
 prefill_tok_s, decode_tok_s, vram_hit, pcie_share, ok, error`.  Token counts
 are full integers (no rounding, no `K`), `session` is a SHA-256 hash — the

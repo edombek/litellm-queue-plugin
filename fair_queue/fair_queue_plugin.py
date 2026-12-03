@@ -504,7 +504,8 @@ class FairQueueHandler(CustomLogger):
         session = entry.get("session") or ""
         usage = entry.get("usage") or {}
         row = [
-            time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(entry["ts"])),
+            # UTC, not the container's zone: the file is read on other machines
+            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(entry["ts"])),
             round(entry["ts"], 3),
             entry["model"], entry.get("group", ""), entry.get("user", ""),
             entry.get("key", ""),

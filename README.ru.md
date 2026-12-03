@@ -186,7 +186,7 @@ N, как в дашборде, а полный журнал, и плагин п�
 после склейки с показателями бэкенда (в пределах ~45 с), поэтому колонка
 `vram_hit` заполнена и в файле.
 
-Колонки: `time, ts, model, group, user, key, session, stream, wait_s,
+Колонки: `time` (UTC) / `ts` (epoch), затем model, group, user, key, session, stream, wait_s,
 work_s, ahead, busy, prompt_tokens, completion_tokens, cached_tokens,
 prefill_tok_s, decode_tok_s, vram_hit, pcie_share, ok, error`. Числа токенов
 полные, без округления и без `K`; `session` — хэш SHA-256, настоящий id
