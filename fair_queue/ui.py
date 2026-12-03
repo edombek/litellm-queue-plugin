@@ -53,12 +53,17 @@ _PAGE = """<!doctype html>
            /* 17 columns must not fold into each other: a cell keeps its
               text on one line, the page scrolls sideways if it must */
            white-space: nowrap; }
-  th { color: #b6c2cf; font-weight: 500; vertical-align: top;
-       background: #1d2836; }
-  /* the header gets its own shade, apart from the row/column tints, and a
-     heavier line under it so the two levels read as one header */
-  thead tr.sub th { background: #17212e; }
-  thead tr:last-child th { border-bottom: 2px solid #33455c; }
+  th { color: #b6c2cf; font-weight: 500; vertical-align: top; }
+  /* headers keep their own band (apart from the body tints) but alternate
+     shade column by column: equal shades made the columns run together.
+     The sub-header row sits a tone deeper under its spanning parent. */
+  th.ha { background: #1d2836; }
+  th.hb { background: #26344a; }
+  th.sa { background: #16202c; }
+  th.sb { background: #1b2635; }
+  thead th { border-bottom: 1px solid #33455c; }
+  #hist thead tr.sub th, thead tr:last-child th,
+  #hist thead th.rs { border-bottom: 2px solid #33455c; }
   #hist thead tr.sub th { font-size: .72rem; color: #6e7681;
                           font-weight: 400; padding-top: 0;
                           vertical-align: top; }
@@ -90,10 +95,10 @@ _PAGE = """<!doctype html>
 <h1>LiteLLM request queue</h1>
 <div id="summary">connecting...</div>
 <table>
-  <thead><tr><th title="predicted start position inside that model's queue (each queued model numbers its own line); a parked row keeps its place, so its number applies once the retry reattaches">#</th>
-             <th>Model</th><th id="th-user" title="queue identity (see highlighted column)">User</th>
-             <th id="th-key">Key</th><th id="th-session">Session (hash)</th>
-             <th>State</th><th title="running: time in work; waiting: time in queue">Time</th></tr></thead>
+  <thead><tr><th class=ha title="predicted start position inside that model's queue (each queued model numbers its own line); a parked row keeps its place, so its number applies once the retry reattaches">#</th>
+             <th class=hb>Model</th><th id="th-user" class="ha" title="queue identity (its header cell is marked)">User</th>
+             <th id="th-key" class=hb>Key</th><th id="th-session" class=ha title="session id, shown as a SHA-256 hash">Session</th>
+             <th class=hb>State</th><th class=ha title="running: time in work; waiting: time in queue">Time</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
 <h2>History (last requests)</h2>
@@ -109,24 +114,24 @@ backend served from its KV cache &middot; VRAM hit: share of the model's
 expert lookups answered from graphics memory (+N% pci = read over the bus,
 slower) &middot; Result: done or error (hover for message)</div>
 <table id="hist">
-  <thead><tr><th rowspan=2 title="finish time (browser clock)">Time</th>
-             <th rowspan=2>Model</th><th rowspan=2 id="h-user">User</th>
-             <th rowspan=2 id="h-key">Key</th><th rowspan=2 id="h-session">Session (hash)</th>
-             <th rowspan=2 title="seconds waiting for a slot">Wait</th>
-             <th rowspan=2 title="seconds holding the slot">Work</th>
-             <th colspan=2 title="the queue as it was when this request arrived">Queue at arrival</th>
-             <th rowspan=2 title="streaming request">Strm</th>
-             <th colspan=2 title="tokens counted by the backend: the prompt and the answer">Tokens</th>
-             <th colspan=2 title="tokens per second measured by the backend: reading the prompt (prefill) and writing the answer (decode)">Speed, t/s</th>
-             <th rowspan=2 title="share of the prompt the backend took from its KV cache">Cache</th>
-             <th rowspan=2 class=vram title="share of the model's expert lookups the backend served straight from VRAM; +N% pci = the rest read over the bus instead (backend-reported, empty without QUEUE_BACKEND_STATS_URL)">VRAM hit</th>
-             <th rowspan=2 title="done, or error with message on hover">Result</th></tr>
-        <tr class=sub><th title="requests already waiting when this one arrived">ahead</th>
-            <th title="slots busy when this one arrived (busy / total)">busy</th>
-            <th title="prompt tokens">prompt</th>
-            <th title="generated (completion) tokens">answer</th>
-            <th title="prefill: how fast the backend read the prompt">prefill</th>
-            <th title="decode: how fast it wrote the answer">decode</th></tr></thead>
+  <thead><tr><th rowspan=2 class="ha rs" title="finish time (browser clock)">Time</th>
+             <th rowspan=2 class="hb rs">Model</th><th rowspan=2 class="ha rs" id="h-user">User</th>
+             <th rowspan=2 class="hb rs" id="h-key">Key</th><th rowspan=2 class="ha rs" id="h-session" title="session id, shown as a SHA-256 hash">Session</th>
+             <th rowspan=2 class="hb rs" title="seconds waiting for a slot">Wait</th>
+             <th rowspan=2 class="ha rs" title="seconds holding the slot">Work</th>
+             <th colspan=2 class=hb title="the queue as it was when this request arrived">Queue at arrival</th>
+             <th rowspan=2 class="ha rs" title="streaming request">Strm</th>
+             <th colspan=2 class=hb title="tokens counted by the backend: the prompt and the answer">Tokens</th>
+             <th colspan=2 class=ha title="tokens per second measured by the backend: reading the prompt (prefill) and writing the answer (decode)">Speed, t/s</th>
+             <th rowspan=2 class="hb rs" title="share of the prompt the backend took from its KV cache">Cache</th>
+             <th rowspan=2 class="ha rs vram" title="share of the model's expert lookups the backend served straight from VRAM; +N% pci = the rest read over the bus instead (backend-reported, empty without QUEUE_BACKEND_STATS_URL)">VRAM hit</th>
+             <th rowspan=2 class="hb rs" title="done, or error with message on hover">Result</th></tr>
+        <tr class=sub><th class=sb title="requests already waiting when this one arrived">ahead</th>
+            <th class=sa title="slots busy when this one arrived (busy / total)">busy</th>
+            <th class=sb title="prompt tokens">prompt</th>
+            <th class=sa title="generated (completion) tokens">answer</th>
+            <th class=sb title="prefill: how fast the backend read the prompt">prefill</th>
+            <th class=sa title="decode: how fast it wrote the answer">decode</th></tr></thead>
   <tbody id="hrows"></tbody>
 </table>
 <div id="status"></div>
@@ -137,8 +142,9 @@ waiting, then parked. The # column is the predicted start position inside
 that model's queue, so two models can both show a #1. A parked row (its
 client dropped) keeps its place in line and shows its number too: it
 becomes a real waiting request the moment the retry reattaches, and
-disappears when QUEUE_PARK_TTL expires. The highlighted column is the queue identity (QUEUE_GROUP_BY).
-Session ids are shown as SHA-256 hashes.</footer>
+disappears when QUEUE_PARK_TTL expires. The header cell in the other shade
+marks the column the queue is built on (QUEUE_GROUP_BY); rows are not tinted
+by it. Session ids are shown as SHA-256 hashes.</footer>
 <script>
 function fmt(s) {
   s = Math.round(s || 0);
@@ -161,20 +167,20 @@ function render(d) {
       m.model + ": " + m.inflight + "/" + m.capacity +
       " busy, waiting " + m.pending).join(" - ") +
     "  |  queue by: " + mode;
-  // the queue identity is highlighted in the live table only: the history
-  // is a log of finished requests, its columns are not queue positions
+  // the queue identity is marked in the live table's header cell only: no
+  // tint over the rows, and none at all in the history (a log, not a queue)
   for (const col of ["user", "key", "session"]) {
-    document.getElementById("th-" + col).className =
-      col === mode ? "hl" : "";
+    // toggle, not className =: the header cells keep their shade classes
+    document.getElementById("th-" + col)
+      .classList.toggle("hl", col === mode);
   }
   const esc = (x) => String(x ?? "").replace(/[&<>"]/g,
     (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-  const hlCls = (col) => col === mode ? " class=hl" : "";
   document.getElementById("rows").innerHTML = d.rows.map((r) =>
     "<tr><td class=pos>" + (r.pos ?? "") + "</td><td>" + esc(r.model) +
-    "</td><td" + hlCls("user") + ">" + esc(r.user) +
-    "</td><td" + hlCls("key") + ">" + esc(r.key) +
-    "</td><td" + hlCls("session") + ">" + esc(r.session) +
+    "</td><td>" + esc(r.user) +
+    "</td><td>" + esc(r.key) +
+    "</td><td>" + esc(r.session) +
     "</td><td class=" + (r.state === "running" ? "run>running"
       : r.state === "parked" ? "wait>parked" : "wait>waiting") +
     "</td><td>" + fmt(r.seconds) +
