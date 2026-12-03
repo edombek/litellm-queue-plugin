@@ -72,7 +72,6 @@ _PAGE = """<!doctype html>
   <thead><tr><th title="predicted order in which waiting requests will start">#</th>
              <th>Model</th><th id="th-user" title="queue identity (see highlighted column)">User</th>
              <th id="th-key">Key</th><th id="th-session">Session (hash)</th>
-             <th title="approximate prompt size in tokens (byte-based, auto-calibrated)">Context</th>
              <th>State</th><th title="running: time in work; waiting: time in queue">Time</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
@@ -84,13 +83,13 @@ slots were busy ("X/Y busy") when this request entered the queue &middot;
 Strm: streaming request &middot; Tokens p/c: prompt/completion tokens
 reported by the backend &middot; Speed p/d: prefill and decode speed in
 tokens/s measured by the backend &middot; Cache: share of the prompt the
-backend served from its KV cache &middot; Result: done or error (hover
-for message)</div>
+backend served from its KV cache &middot; VRAM hit: share of the model's
+expert lookups answered from graphics memory (+N% pci = read over the bus,
+slower) &middot; Result: done or error (hover for message)</div>
 <table>
   <thead><tr><th title="finish time (browser clock)">Time</th>
              <th>Model</th><th id="h-user">User</th>
              <th id="h-key">Key</th><th id="h-session">Session (hash)</th>
-             <th title="approximate prompt size in tokens (byte-based, auto-calibrated)">Context</th>
              <th title="seconds waiting for a slot">Wait</th>
              <th title="seconds holding the slot">Work</th>
              <th title="queue situation when the request arrived: N requests ahead / X of Y slots busy">Queue at arrival</th>
@@ -98,6 +97,7 @@ for message)</div>
              <th title="prompt/completion tokens per backend usage report">Tokens p/c</th>
              <th title="prefill/decode speed, tokens per second (backend-measured)">Speed p/d</th>
              <th title="share of the prompt the backend took from its KV cache">Cache</th>
+             <th title="share of the model's expert lookups the backend served straight from VRAM; +N% pci = read over the bus instead (backend-reported, empty without QUEUE_BACKEND_STATS_URL)">VRAM hit</th>
              <th title="done, or error with message on hover">Result</th></tr></thead>
   <tbody id="hrows"></tbody>
 </table>
@@ -106,8 +106,7 @@ for message)</div>
 (one queue per queued model; capacity-limited slots, per-group FIFO,
 fair rotation by last success). The # column is the predicted order in
 which waiting requests will start. The highlighted column is the queue
-identity (QUEUE_GROUP_BY). Context is the approximate prompt size in
-tokens (byte-based, auto-calibrated). Session ids are shown as SHA-256 hashes.</footer>
+identity (QUEUE_GROUP_BY). Session ids are shown as SHA-256 hashes.</footer>
 <script>
 function fmt(s) {
   s = Math.round(s || 0);
@@ -146,10 +145,9 @@ function render(d) {
     "</td><td" + hlCls("user") + ">" + esc(r.user) +
     "</td><td" + hlCls("key") + ">" + esc(r.key) +
     "</td><td" + hlCls("session") + ">" + esc(r.session) +
-    "</td><td class=ctx>" + fmtCtx(r.context) +
     "</td><td class=" + (r.state === "running" ? "run>running"
       : r.state === "parked" ? "wait>parked" : "wait>waiting") +
-    "</td><td>" + fmt(r.seconds) + (r.state === "running" ? " in work" : " waiting") +
+    "</td><td>" + fmt(r.seconds) +
     "</td></tr>").join("");
   document.getElementById("hrows").innerHTML = (d.history || []).map((r) => {
     const tok = r.usage ? fmtCtx(r.usage.p) + "/" + fmtCtx(r.usage.c) : "";
@@ -157,13 +155,15 @@ function render(d) {
       Math.round(r.spd_pre) + "/" + Math.round(r.spd_dec) : "";
     const ch = (r.usage && r.usage.cached != null && r.usage.p) ?
       Math.round(100 * r.usage.cached / r.usage.p) + "%" : "";
+    const vram = r.hit == null ? "" :
+      (100 * r.hit).toFixed(1) + "%" +
+      (r.pcie ? " +" + Math.round(100 * r.pcie) + " pci" : "");
     const ahead = r.ahead == null ? "" :
       r.ahead + " ahead, " + r.busy + " busy";
     return "<tr><td class=pos>" + fmtTime(r.ts) + "</td><td>" + esc(r.model) +
       "</td><td" + hlCls("user") + ">" + esc(r.user) +
       "</td><td" + hlCls("key") + ">" + esc(r.key) +
       "</td><td" + hlCls("session") + ">" + esc(r.session) +
-      "</td><td class=ctx>" + fmtCtx(r.context) +
       "</td><td class=ctx>" + fmt(r.wait) +
       "</td><td class=ctx>" + fmt(r.work) +
       "</td><td class=ctx title='waiting ahead / busy slots at arrival'>" +
@@ -172,6 +172,7 @@ function render(d) {
       "</td><td class=ctx>" + tok +
       "</td><td class=ctx title='prefill/decode tokens per second'>" + spd +
       "</td><td class=ctx title='prompt tokens served from KV cache'>" + ch +
+      "</td><td class=ctx title='expert lookups answered from VRAM'>" + vram +
       "</td><td class=" + (r.ok ? "run" : "err") +
         (r.ok ? "" : " title='" + esc(r.err || "") + "'") + ">" +
         (r.ok ? "done" : esc(String(r.err || "").slice(0, 30))) +
@@ -276,7 +277,6 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
                 "user": info.get("user") or u["user"],
                 "key": info.get("key", ""),
                 "session": _hash_session(info.get("session", "")),
-                "context": info.get("context"),
                 "state": "running",
                 "seconds": u["running"]["elapsed"],
             })
@@ -290,7 +290,6 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
             "user": info.get("user") or user,
             "key": info.get("key", ""),
             "session": _hash_session(info.get("session", "")),
-            "context": info.get("context"),
             "state": "parked" if w.get("parked") else "waiting",
             "seconds": w["waited"],
         })
@@ -327,7 +326,6 @@ def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                     "user": h.get("user", ""),
                     "key": h.get("key", ""),
                     "session": _hash_session(h.get("session", "")),
-                    "context": h.get("context"),
                     "wait": h.get("wait"),
                     "work": h.get("seconds"),
                     "ahead": h.get("ahead"),
@@ -336,6 +334,8 @@ def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                     "usage": h.get("usage"),
                     "spd_pre": h.get("spd_pre"),
                     "spd_dec": h.get("spd_dec"),
+                    "hit": h.get("hit"),
+                    "pcie": h.get("pcie"),
                     "ok": bool(h.get("ok")),
                     "err": h.get("err"),
                     "age": round(now - h.get("ts", now), 1),

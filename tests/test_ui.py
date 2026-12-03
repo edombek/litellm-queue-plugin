@@ -99,10 +99,11 @@ async def test_waiting_rows_in_predicted_start_order():
 async def test_dashboard_history_and_group_mode():
     sched = FairScheduler(capacity=1)
     hist = [{"ts": time.time() - 5, "model": "model-a", "user": "vasya",
-             "key": "jwt", "session": "chat-7f", "context": 12345,
+             "key": "jwt", "session": "chat-7f",
              "wait": 2.5, "seconds": 30.0, "ahead": 2, "busy": "1/1",
              "stream": True, "usage": {"p": 100, "c": 25, "cached": 40},
              "spd_pre": 42.1, "spd_dec": 16.3,
+             "hit": 0.815, "pcie": 0.02,
              "ok": False, "err": "timeout"}]
     app = create_app(lambda: {"model-a": sched}, group_by="session",
                      history_provider=lambda: hist)
@@ -117,4 +118,5 @@ async def test_dashboard_history_and_group_mode():
         assert (h["ahead"], h["busy"], h["stream"]) == (2, "1/1", True)
         assert h["usage"] == {"p": 100, "c": 25, "cached": 40}
         assert (h["spd_pre"], h["spd_dec"]) == (42.1, 16.3)
+        assert (h["hit"], h["pcie"]) == (0.815, 0.02)
         assert h["ok"] is False and h["err"] == "timeout"

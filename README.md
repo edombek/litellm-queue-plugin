@@ -80,6 +80,9 @@ Proxy env:
 | `QUEUE_WAIT_TIMEOUT` | 900 | max wait for a slot, seconds |
 | `QUEUE_PARK_TTL` | 120 | seconds a queue position survives the client disconnecting while waiting (0 = off) |
 | `QUEUE_UI_PORT` | 4001 | dashboard port (`0` disables it) |
+| `QUEUE_BACKEND_STATS_URL` | - | backend endpoint with per-request numbers (Strata: `http://<backend>:8080/metrics`); enables the History `VRAM hit` column |
+| `QUEUE_BACKEND_STATS_TOKEN` | - | bearer token for that endpoint |
+| `QUEUE_BACKEND_STATS_INTERVAL` | 2 | seconds between polls of that endpoint |
 | `QUEUE_HISTORY_LIMIT` | 100 | dashboard history table size |
 | `JWT_SECRET` | — | HS256 secret for client JWT sign-in |
 | `JWT_ALGORITHM` | HS256 | JWT algorithm |
@@ -115,20 +118,35 @@ bytes yet). `503` + `Retry-After: 1` means "queue full / waited too long".
 ## Dashboard
 
 `http://<proxy>:QUEUE_UI_PORT/queue` — realtime (SSE, ~1 s refresh), no
-authentication, strictly view-only:
+authentication, strictly view-only.
 
-- summary: slots busy, waiting count;
-- live table: running requests first, then waiters **in predicted start
-  order** — position, user, sign-in label (`jwt` / `sk:alias`), session id
-  (SHA-256 hash, the real id is not shown), approximate prompt size
-  (Context, tokens), state, elapsed time; the column matching
-  `QUEUE_GROUP_BY` is highlighted;
-- history table: the last `QUEUE_HISTORY_LIMIT` completed requests —
-  finish time, queue wait, work time, queue situation at arrival (waiters
-  ahead / busy slots), stream flag, backend token usage, result
-  (done / error + message).
+**Live table** — current requests, running first, then waiters **in
+predicted start order** (the simulator matches the dispatcher):
 
-No prompts, no tokens (input text), no controls.
+| Column | Meaning |
+|---|---|
+| `#` | predicted start position (running rows have none) |
+| `Model` | queue this request belongs to |
+| `User` / `Key` / `Session` | who the request is from; the column matching `QUEUE_GROUP_BY` is highlighted (session ids as SHA-256 hash) |
+| `State` | `running` (holds a slot) / `waiting` / `parked` (position kept after a client drop) |
+| `Time` | running: time in work; waiting: time in queue |
+
+**History table** — the last `QUEUE_HISTORY_LIMIT` completed requests:
+
+| Column | Meaning |
+|---|---|
+| `Time` | when the request finished |
+| `Wait` | seconds waiting for a slot (0 = got one right away) |
+| `Work` | seconds holding the slot (stream: until the last chunk) |
+| `Queue at arrival` | `N ahead, X/Y busy` — queue situation at arrival: N already waiting, X of Y slots busy |
+| `Strm` | streaming request (`stream: true`) |
+| `Tokens p/c` | prompt / completion tokens reported by the backend |
+| `Speed p/d` | prefill / decode speed in tokens/s measured by the backend (Strata `timings`; empty for backends that don't report it) |
+| `Cache` | % of the prompt the backend served from its KV cache (context reuse; low % = full re-prefill, slower) |
+| `VRAM hit` | % of the model's expert lookups the backend answered straight from graphics memory (`+N% pci` = the rest read over the bus, slower); needs `QUEUE_BACKEND_STATS_URL` |
+| `Result` | `done` or the error message (hover for the full text) |
+
+No prompts, no request text, no controls.
 
 ## Tests
 

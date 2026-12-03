@@ -31,6 +31,11 @@ Other configuration (env of the litellm container):
    QUEUE_PARK_TTL        seconds a waiting request keeps its queue position
                          after the client disconnects (default 120, 0=off)
   QUEUE_UI_PORT         read-only dashboard port (default 4001, 0 = disabled)
+  QUEUE_BACKEND_STATS_URL   optional: backend JSON endpoint with per-request
+                        numbers (Strata: http://<backend>:8080/metrics); the
+                        history then shows the backend's VRAM expert-cache hit
+  QUEUE_BACKEND_STATS_TOKEN bearer token for that endpoint (optional)
+  QUEUE_BACKEND_STATS_INTERVAL poll seconds (default 2)
   JWT_SECRET            HS256 secret (JWT sign-in disabled without it)
   JWT_ALGORITHM         default HS256
   JWT_ISSUER / JWT_AUDIENCE  optional claim checks
@@ -117,9 +122,6 @@ class FairQueueHandler(CustomLogger):
         # an identical retry reattaches to the parked position. 0 disables.
         park = _env_int("QUEUE_PARK_TTL", 120)
         self.park_ttl = float(park) if park > 0 else None
-        # bytes -> tokens ratio for the Context column: starts at ~0.28
-        # (1 token per ~3.5 UTF-8 bytes), self-calibrates from real usage
-        self._tokens_per_byte = 0.28
 
         # one FairScheduler per queued model_name, created lazily
         self.schedulers: dict[str, FairScheduler] = {}
@@ -129,6 +131,15 @@ class FairQueueHandler(CustomLogger):
         self.history: deque[dict] = deque(
             maxlen=_env_int("QUEUE_HISTORY_LIMIT", 100))
         self._ui_task: Optional[asyncio.Task] = None
+
+        # optional: the backend's own per-request numbers (Strata publishes
+        # /metrics: expert-cache VRAM hit rate, PCIe share).  History rows are
+        # matched to them by prompt/completion tokens and finish time.
+        self.stats_url = os.getenv("QUEUE_BACKEND_STATS_URL", "").strip()
+        self.stats_token = os.getenv("QUEUE_BACKEND_STATS_TOKEN", "").strip()
+        self.stats_every = max(1, _env_int("QUEUE_BACKEND_STATS_INTERVAL", 2))
+        self._backend: dict[str, dict] = {}    # backend request id -> numbers
+        self._stats_task: Optional[asyncio.Task] = None
 
     # -------------------------------------------------------------- scoping
 
@@ -217,45 +228,6 @@ class FairQueueHandler(CustomLogger):
                     return str(sid)
         return f"call-{rid[:8]}"
 
-    @staticmethod
-    def _prompt_size(data: dict) -> int:
-        """Raw UTF-8 byte volume of the prompt (messages, tools, system).
-
-        Bytes, not chars: a byte is roughly language-neutral (Cyrillic
-        already costs 2 bytes, CJK 3), so one ratio fits mixed traffic -
-        chars would need ~2x different factors per language.
-        """
-        total = 0
-        msgs = data.get("messages")
-        if isinstance(msgs, list):
-            for m in msgs:
-                c = m.get("content") if isinstance(m, dict) else None
-                if isinstance(c, str):
-                    total += len(c.encode("utf-8", "replace"))
-                elif isinstance(c, list):  # multimodal parts
-                    for part in c:
-                        if isinstance(part, dict) and part.get("type") == "text":
-                            total += len(
-                                str(part.get("text", "")).encode("utf-8", "replace"))
-        tools = data.get("tools")
-        if isinstance(tools, list):
-            total += len(str(tools).encode("utf-8", "replace"))
-        for extra in ("system", "instructions"):
-            v = data.get(extra)
-            if isinstance(v, str):
-                total += len(v.encode("utf-8", "replace"))
-        return total
-
-    def _context_estimate(self, data: dict) -> int:
-        """Approximate prompt size in tokens: bytes x calibrated ratio.
-
-        ~0.25-0.3 tokens per UTF-8 byte for English/Russian/code alike
-        (vs 0.24-0.59 per char), refined online: every successful
-        response with backend usage feeds the true tokens-per-byte
-        ratio (EWMA), so the estimate converges to the model's own
-        tokenizer.
-        """
-        return int(self._prompt_size(data) * self._tokens_per_byte)
 
     @staticmethod
     def _rid(request_data: Any) -> Optional[str]:
@@ -280,22 +252,12 @@ class FairQueueHandler(CustomLogger):
                 timings: Optional[dict] = None) -> None:
         """Append a finished request to the dashboard history (newest first)."""
         group, started, model, info = entry
-        nbytes = info.get("bytes")
-        # calibrate only on substantial prompts: chat-template overhead
-        # (~50-100 tokens) would skew the ratio on tiny requests
-        if ok and nbytes and nbytes >= 4096 and usage and usage.get("p"):
-            # self-calibrate the bytes->tokens ratio from real usage (EWMA)
-            ratio = usage["p"] / nbytes
-            self._tokens_per_byte = max(
-                0.1, min(0.9,
-                         0.7 * self._tokens_per_byte + 0.3 * ratio))
         self.history.appendleft({
             "ts": time.time(),
             "model": model,
             "user": info.get("user") or group,
             "key": info.get("key", ""),
             "session": info.get("session", ""),
-            "context": info.get("context"),
             "wait": info.get("wait"),          # seconds waiting for a slot
             "seconds": round(time.monotonic() - started, 1),  # work time
             "ahead": info.get("ahead"),        # waiters ahead at arrival
@@ -304,6 +266,9 @@ class FairQueueHandler(CustomLogger):
             "usage": usage,                    # {"p","c","cached"} tokens
             "spd_pre": (timings or {}).get("prompt_per_second"),
             "spd_dec": (timings or {}).get("predicted_per_second"),
+            "hit": None,                       # backend VRAM hit rate, filled in later
+            "pcie": None,                      # its share read over PCIe
+            "match": ({"p": usage["p"], "c": usage["c"]} if usage else None),
             "ok": bool(ok),
             "err": None if ok else (error or "error"),
         })
@@ -405,7 +370,7 @@ class FairQueueHandler(CustomLogger):
 
             cfg = uvicorn.Config(
                 create_app(self.get_schedulers, group_by=self.group_by,
-                           history_provider=lambda: list(self.history)),
+                           history_provider=self._history_snapshot),
                 host="0.0.0.0",
                 port=port,
                 log_level="warning",
@@ -416,11 +381,85 @@ class FairQueueHandler(CustomLogger):
         except Exception:  # the dashboard must never break the proxy
             logger.exception("fair_queue: dashboard failed to start")
 
+    # ------------------------------------------------- backend per-request stats
+
+    def _ensure_stats(self) -> None:
+        """Lazily start the backend-stats poller (QUEUE_BACKEND_STATS_URL)."""
+        if not self.stats_url or (self._stats_task is not None
+                                  and not self._stats_task.done()):
+            return
+        try:
+            self._stats_task = asyncio.get_running_loop().create_task(
+                self._poll_backend())
+            logger.info("fair_queue: reading backend stats from %s", self.stats_url)
+        except RuntimeError:      # no loop here: the next call will try again
+            pass
+
+    async def _poll_backend(self) -> None:
+        """Keep the backend's recent per-request numbers (Strata /metrics)."""
+        import httpx
+
+        headers = {"Authorization": f"Bearer {self.stats_token}"} \
+            if self.stats_token else {}
+        while True:
+            try:
+                async with httpx.AsyncClient(timeout=3) as client:
+                    resp = await client.get(self.stats_url, headers=headers)
+                    resp.raise_for_status()
+                    rows = (resp.json() or {}).get("requests") or []
+                now = time.time()
+                for row in rows:
+                    rid = str(row.get("id") or row.get("request_id") or "")
+                    if rid:
+                        self._backend[rid] = {
+                            "end": (row.get("time") or 0)
+                                   + (row.get("duration_s") or 0),
+                            "p": row.get("prompt_tokens"),
+                            "c": row.get("output_tokens"),
+                            "hit": row.get("hit_rate"),
+                            "pcie": row.get("pcie_share"),
+                        }
+                # rows older than five minutes can no longer be our requests
+                self._backend = {k: v for k, v in self._backend.items()
+                                 if now - v["end"] < 300}
+            except Exception as exc:   # these numbers are a nice-to-have
+                logger.debug("fair_queue: backend stats unavailable: %s", exc)
+            await asyncio.sleep(self.stats_every)
+
+    def _attach_backend_stats(self) -> None:
+        """Join history rows to backend numbers: same prompt/completion token
+        counts and a finish time within half a minute (nearest row wins, each
+        backend row is used once)."""
+        if not self._backend:
+            return
+        for h in self.history:
+            m = h.get("match")
+            if not m or h.get("hit") is not None:
+                continue
+            best = None
+            for rid, b in self._backend.items():
+                if b.get("taken") or b.get("hit") is None:
+                    continue
+                if b.get("p") != m["p"] or b.get("c") != m["c"]:
+                    continue
+                delta = abs(b["end"] - h["ts"])
+                if delta <= 30 and (best is None or delta < best[1]):
+                    best = (rid, delta)
+            if best is not None:
+                b = self._backend[best[0]]
+                b["taken"] = True
+                h["hit"], h["pcie"] = b["hit"], b["pcie"]
+
+    def _history_snapshot(self) -> list[dict]:
+        self._attach_backend_stats()
+        return list(self.history)
+
     # ---------------------------------------------------------------- hooks
 
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         self._purge_stale()
         self._ensure_ui()
+        self._ensure_stats()
 
         model = str(data.get("model") or "")
         if not self._should_queue(model):
@@ -436,13 +475,10 @@ class FairQueueHandler(CustomLogger):
 
         sched = self._scheduler_for(model)
         snap = sched.snapshot()
-        nbytes = self._prompt_size(data)
         info = {
             "user": self._user_of(user_api_key_dict) or "",
             "key": self._key_label(user_api_key_dict),
             "session": self._session_of(data, rid),
-            "context": self._context_estimate(data),
-            "bytes": nbytes,                # raw size, feeds the calibration
             "stream": bool(data.get("stream")),
             # queue situation at arrival (for the history table)
             "ahead": snap["pending"],
@@ -480,7 +516,7 @@ class FairQueueHandler(CustomLogger):
             self.history.appendleft({
                 "ts": time.time(), "model": model,
                 "user": info["user"] or group, "key": info["key"],
-                "session": info["session"], "context": info["context"],
+                "session": info["session"],
                 "wait": round(time.monotonic() - t_enqueue, 1),
                 "seconds": None,
                 "ahead": info["ahead"], "busy": info["busy"],

@@ -72,6 +72,9 @@ general_settings:
 | Переменная | Default | Значение |
 |---|---|---|
 | `QUEUE_UI_PORT` | `4001` | порт read-only дашборда внутри процесса прокси; `0` — выключен |
+| `QUEUE_BACKEND_STATS_URL` | - | JSON-эндпоинт бэкенда с показателями каждого запроса (у Strata это `/metrics`: последние запросы с `hit_rate`); если задан, в Истории появляется колонка `VRAM hit` от бэкенда, сопоставляемая по числу токенов и времени завершения |
+| `QUEUE_BACKEND_STATS_TOKEN` | - | bearer-токен для этого эндпоинта |
+| `QUEUE_BACKEND_STATS_INTERVAL` | `2` | секунд между опросами эндпоинта |
 
 Дашборд слушает `0.0.0.0:<port>` без авторизации (только просмотр: модель,
 пользователь, способ входа, id сессии (хэш SHA-256, настоящий id не
@@ -98,6 +101,8 @@ general_settings:
 - QUEUE_MAX_PENDING=64
 - QUEUE_WAIT_TIMEOUT=900
 - QUEUE_UI_PORT=4001
+- QUEUE_BACKEND_STATS_URL=http://gpu-node:8080/metrics   # опционально: колонка
+- QUEUE_BACKEND_STATS_TOKEN=<key>                     # VRAM hit от бэкенда
 - JWT_SECRET=<64-hex>
 ```
 

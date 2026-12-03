@@ -285,7 +285,7 @@ def test_dashboard_serves_live_stats(stack):
     assert row["key"] == "jwt"
     assert row["session"] == hashlib.sha256(b"sess-42").hexdigest()[:8]
     assert data["group_by"] == "user"
-    assert row["context"] > 0
+    assert "context" not in row      # the byte-guess column is gone
 
     # after completion the request appears in the history table
     time.sleep(0.5)
@@ -296,3 +296,5 @@ def test_dashboard_serves_live_stats(stack):
     assert h["wait"] is not None and h["work"] > 0
     assert h["ahead"] is not None and h["busy"]
     assert h["usage"] and h["usage"]["c"] >= 1
+    # no QUEUE_BACKEND_STATS_URL in this test: the backend columns stay empty
+    assert h["hit"] is None and h["pcie"] is None

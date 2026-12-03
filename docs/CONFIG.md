@@ -72,6 +72,9 @@ Behavior:
 | Variable | Default | Meaning |
 |---|---|---|
 | `QUEUE_UI_PORT` | `4001` | port of the read-only dashboard inside the proxy process; `0` disables the dashboard |
+| `QUEUE_BACKEND_STATS_URL` | - | JSON endpoint of the backend with per-request numbers (Strata publishes `/metrics`: recent requests with `hit_rate`); when set, the History table shows the backend's `VRAM hit` column, joined by prompt/completion tokens and finish time |
+| `QUEUE_BACKEND_STATS_TOKEN` | - | bearer token for that endpoint |
+| `QUEUE_BACKEND_STATS_INTERVAL` | `2` | seconds between polls of the endpoint |
 
 The dashboard listens on `0.0.0.0:<port>` with no authentication (view-only:
 model, user, sign-in label, session id (SHA-256 hash), state, times).
@@ -98,6 +101,8 @@ model must not be queued at all:
 - QUEUE_MAX_PENDING=64
 - QUEUE_WAIT_TIMEOUT=900
 - QUEUE_UI_PORT=4001
+- QUEUE_BACKEND_STATS_URL=http://gpu-node:8080/metrics   # optional: backend's
+- QUEUE_BACKEND_STATS_TOKEN=<key>                     # VRAM hit column
 - JWT_SECRET=<64-hex>
 ```
 

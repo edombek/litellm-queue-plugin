@@ -153,19 +153,6 @@ def test_group_by_session(make_handler):
     assert g3 == "sess:call-abcd1234"
 
 
-def test_context_estimate(make_handler):
-    h = make_handler()  # baseline 0.28 tokens per UTF-8 byte
-    data = {"messages": [{"role": "user", "content": "x" * 400}]}
-    assert h._context_estimate(data) == 112
-    parts = {"messages": [{"role": "user", "content":
-                           [{"type": "text", "text": "y" * 80},
-                            {"type": "image_url", "image_url": {}}]}]}
-    assert h._context_estimate(parts) == 22
-    # cyrillic: 2 UTF-8 bytes per char -> same byte volume, same estimate
-    ru = {"messages": [{"role": "user", "content": "х" * 200}]}
-    assert h._context_estimate(ru) == 112
-    assert h._context_estimate({}) == 0
-
 
 def test_history_records_finished_requests(make_handler):
     h = make_handler()
@@ -208,3 +195,29 @@ def test_backend_timings_captured(make_handler):
     e = h.history[0]
     assert e["spd_pre"] == 42.1 and e["spd_dec"] == 16.3
     assert e["usage"]["cached"] == 80
+
+
+def test_backend_stats_join(make_handler):
+    """History rows pick up the backend's own numbers (VRAM hit rate) by
+    matching token counts and finish time; each backend row is used once."""
+    import time as _t
+    h = make_handler()
+    h._record(("g", _t.monotonic(), "m", {"user": "g"}), True,
+              usage={"p": 100, "c": 10, "cached": 0})
+    h._record(("g", _t.monotonic(), "m", {"user": "g"}), True,
+              usage={"p": 200, "c": 20, "cached": 0})
+    now = _t.time()
+    h._backend = {
+        "r1": {"end": now - 1, "p": 200, "c": 20, "hit": 0.815, "pcie": 0.02},
+        "r2": {"end": now - 40, "p": 100, "c": 10, "hit": 0.5, "pcie": 0.0},
+        "r3": {"end": now, "p": 999, "c": 1, "hit": 0.9, "pcie": 0.0},
+    }
+    h._attach_backend_stats()
+    newest, older = h.history[0], h.history[1]
+    assert (newest["hit"], newest["pcie"]) == (0.815, 0.02)   # r2 too old, r3 other tokens
+    assert older["hit"] is None                               # only >30 s away
+    h._backend["r4"] = {"end": now, "p": 100, "c": 10, "hit": 0.42, "pcie": None}
+    h._attach_backend_stats()
+    assert older["hit"] == 0.42
+    h._attach_backend_stats()                                 # no double take
+    assert h.history[0]["hit"] == 0.815
