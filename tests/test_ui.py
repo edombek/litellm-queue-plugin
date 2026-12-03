@@ -1,5 +1,7 @@
 """Tests for the read-only dashboard (FastAPI app over the scheduler)."""
 
+import asyncio
+import contextlib
 import time
 
 import httpx
@@ -93,6 +95,34 @@ async def test_waiting_rows_in_predicted_start_order():
                            ("alice", _hash("a2"), 3)]
 
     await asyncio.gather(*tasks)
+
+
+@pytest.mark.asyncio
+async def test_parked_position_is_listed_without_a_number():
+    """A waiter whose client dropped keeps its place: it must show up in the
+    table (state parked, no predicted #) - it cannot start on its own."""
+    sched = FairScheduler(capacity=1, park_ttl=60)
+    hold = asyncio.create_task(sched.acquire("alice", {"user": "alice"}))
+    await asyncio.sleep(0.05)
+    ghost = asyncio.create_task(
+        sched.acquire("bob", {"user": "bob", "session": "chat-9"}, key="fp-1"))
+    await asyncio.sleep(0.05)
+    ghost.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await ghost
+
+    app = create_app(lambda: {"model-a": sched}, group_by="user")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ui") as c:
+        rows = (await c.get("/queue/stats")).json()["rows"]
+    hold.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await hold
+
+    parked = [r for r in rows if r["state"] == "parked"]
+    assert [r["user"] for r in parked] == ["bob"]
+    assert parked[0]["pos"] is None
+    assert parked[0]["session"] == _hash("chat-9")
 
 
 @pytest.mark.asyncio

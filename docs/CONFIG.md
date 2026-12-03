@@ -75,6 +75,7 @@ Behavior:
 | `QUEUE_BACKEND_STATS_URL` | - | JSON endpoint of the backend with per-request numbers (Strata publishes `/metrics`: recent requests with `hit_rate`); when set, the History table shows the backend's `VRAM hit` column, joined by prompt/completion tokens and finish time |
 | `QUEUE_BACKEND_STATS_TOKEN` | - | bearer token for that endpoint |
 | `QUEUE_BACKEND_STATS_INTERVAL` | `2` | seconds between polls of the endpoint |
+| `QUEUE_CSV_LOG` | - | path of a CSV file appended with one line per finished request; unlike the dashboard history it is not a window and is never held in memory. Mount a host folder for it; rotation is external |
 
 The dashboard listens on `0.0.0.0:<port>` with no authentication (view-only:
 model, user, sign-in label, session id (SHA-256 hash), state, times).
@@ -103,6 +104,7 @@ model must not be queued at all:
 - QUEUE_UI_PORT=4001
 - QUEUE_BACKEND_STATS_URL=http://gpu-node:8080/metrics   # optional: backend's
 - QUEUE_BACKEND_STATS_TOKEN=<key>                     # VRAM hit column
+- QUEUE_CSV_LOG=/data/queue_logs/queue-history.csv    # full request log
 - JWT_SECRET=<64-hex>
 ```
 

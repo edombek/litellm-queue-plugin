@@ -36,6 +36,9 @@ Other configuration (env of the litellm container):
                         history then shows the backend's VRAM expert-cache hit
   QUEUE_BACKEND_STATS_TOKEN bearer token for that endpoint (optional)
   QUEUE_BACKEND_STATS_INTERVAL poll seconds (default 2)
+  QUEUE_CSV_LOG           optional: path of a CSV file inside the container;
+                          every finished request is appended (unbounded by
+                          QUEUE_HISTORY_LIMIT, nothing kept in memory)
   JWT_SECRET            HS256 secret (JWT sign-in disabled without it)
   JWT_ALGORITHM         default HS256
   JWT_ISSUER / JWT_AUDIENCE  optional claim checks
@@ -44,6 +47,7 @@ Other configuration (env of the litellm container):
 from __future__ import annotations
 
 import asyncio
+import csv
 import hashlib
 import json
 import logging
@@ -139,6 +143,13 @@ class FairQueueHandler(CustomLogger):
         self.stats_token = os.getenv("QUEUE_BACKEND_STATS_TOKEN", "").strip()
         self.stats_every = max(1, _env_int("QUEUE_BACKEND_STATS_INTERVAL", 2))
         self._backend: dict[str, dict] = {}    # backend request id -> numbers
+        # optional: append every finished request to a CSV file.  Unlike the
+        # dashboard history (capped by QUEUE_HISTORY_LIMIT) the file is not a
+        # window: lines are appended and nothing is kept in memory.
+        self.csv_path = os.getenv("QUEUE_CSV_LOG", "").strip()
+        # rows held briefly so the backend numbers (VRAM hit) can be joined
+        # before the line is written; bounded, entries are dicts of the history
+        self._csv_pending: deque[dict] = deque(maxlen=2000)
         self._stats_task: Optional[asyncio.Task] = None
 
     # -------------------------------------------------------------- scoping
@@ -252,7 +263,7 @@ class FairQueueHandler(CustomLogger):
                 timings: Optional[dict] = None) -> None:
         """Append a finished request to the dashboard history (newest first)."""
         group, started, model, info = entry
-        self.history.appendleft({
+        self._history_add({
             "ts": time.time(),
             "model": model,
             "user": info.get("user") or group,
@@ -271,7 +282,7 @@ class FairQueueHandler(CustomLogger):
             "match": ({"p": usage["p"], "c": usage["c"]} if usage else None),
             "ok": bool(ok),
             "err": None if ok else (error or "error"),
-        })
+        }, group)
 
     @staticmethod
     def _usage_of(response: Any) -> Optional[dict]:
@@ -424,6 +435,7 @@ class FairQueueHandler(CustomLogger):
                                  if now - v["end"] < 300}
             except Exception as exc:   # these numbers are a nice-to-have
                 logger.debug("fair_queue: backend stats unavailable: %s", exc)
+            self._csv_flush()
             await asyncio.sleep(self.stats_every)
 
     def _attach_backend_stats(self) -> None:
@@ -452,7 +464,71 @@ class FairQueueHandler(CustomLogger):
 
     def _history_snapshot(self) -> list[dict]:
         self._attach_backend_stats()
+        self._csv_flush()
         return list(self.history)
+
+    # ------------------------------------------------------------ csv log
+
+    _CSV_FIELDS = ("time", "ts", "model", "group", "user", "key", "session",
+                   "stream", "wait_s", "work_s", "ahead", "busy",
+                   "prompt_tokens", "completion_tokens", "cached_tokens",
+                   "prefill_tok_s", "decode_tok_s", "vram_hit", "pcie_share",
+                   "ok", "error")
+
+    def _history_add(self, entry: dict, group: str) -> None:
+        """One finished request: into the bounded dashboard history, and (when
+        QUEUE_CSV_LOG is set) as one appended line of the CSV log."""
+        entry["group"] = group
+        self.history.appendleft(entry)
+        if not self.csv_path:
+            return
+        if not self.stats_url or entry.get("match") is None:
+            self._csv_write(entry)      # nothing to join, write at once
+        else:
+            self._csv_pending.append(entry)
+
+    def _csv_flush(self) -> None:
+        """Write the rows whose backend numbers have arrived; rows older than
+        the join window are written as they are (the join found nothing)."""
+        if not self.csv_path or not self._csv_pending:
+            return
+        now = time.time()
+        for entry in [e for e in self._csv_pending
+                      if e.get("hit") is not None or now - e["ts"] > 45]:
+            self._csv_pending.remove(entry)
+            self._csv_write(entry)
+
+    def _csv_write(self, entry: dict) -> None:
+        if not self.csv_path:
+            return
+        session = entry.get("session") or ""
+        usage = entry.get("usage") or {}
+        row = [
+            time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(entry["ts"])),
+            round(entry["ts"], 3),
+            entry["model"], entry.get("group", ""), entry.get("user", ""),
+            entry.get("key", ""),
+            # same privacy rule as the dashboard: the session id is written as
+            # a hash, stable for joining, never the client's real id
+            hashlib.sha256(session.encode("utf-8")).hexdigest() if session else "",
+            int(bool(entry.get("stream"))), entry.get("wait"),
+            entry.get("seconds"), entry.get("ahead"), entry.get("busy"),
+            usage.get("p"), usage.get("c"), usage.get("cached"),
+            entry.get("spd_pre"), entry.get("spd_dec"),
+            entry.get("hit"), entry.get("pcie"),
+            int(bool(entry.get("ok"))), entry.get("err") or "",
+        ]
+        try:
+            fresh = (not os.path.exists(self.csv_path)
+                     or os.path.getsize(self.csv_path) == 0)
+            with open(self.csv_path, "a", newline="") as fh:
+                writer = csv.writer(fh)
+                if fresh:
+                    writer.writerow(self._CSV_FIELDS)
+                writer.writerow(row)
+        except OSError as exc:      # logging must never break the proxy
+            logger.warning("fair_queue: CSV log %s failed: %s",
+                           self.csv_path, exc)
 
     # ---------------------------------------------------------------- hooks
 
@@ -513,7 +589,7 @@ class FairQueueHandler(CustomLogger):
             # position (QUEUE_PARK_TTL) so an identical retry continues from
             # the same place; log it so the disconnect is visible on the
             # dashboard history
-            self.history.appendleft({
+            self._history_add({
                 "ts": time.time(), "model": model,
                 "user": info["user"] or group, "key": info["key"],
                 "session": info["session"],
@@ -522,7 +598,7 @@ class FairQueueHandler(CustomLogger):
                 "ahead": info["ahead"], "busy": info["busy"],
                 "stream": info["stream"], "usage": None, "ok": False,
                 "err": "client disconnected while waiting",
-            })
+            }, group)
             raise
 
         info["wait"] = round(time.monotonic() - t_enqueue, 1)

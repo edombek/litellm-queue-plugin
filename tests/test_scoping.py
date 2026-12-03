@@ -4,8 +4,11 @@ per-model capacity overrides."""
 import asyncio
 import importlib
 import os
+import hashlib
 import time
 import types
+
+from collections import deque
 
 import pytest
 
@@ -26,7 +29,8 @@ def make_handler(monkeypatch):
     yield _make
     # restore the canonical module state after reloads
     for k in ("QUEUE_MODELS", "QUEUE_SKIP_MODELS", "QUEUE_MODEL_CAPACITY",
-              "QUEUE_GROUP_BY", "QUEUE_HISTORY_LIMIT", "QUEUE_PARK_TTL"):
+              "QUEUE_GROUP_BY", "QUEUE_HISTORY_LIMIT", "QUEUE_PARK_TTL",
+              "QUEUE_CSV_LOG", "QUEUE_BACKEND_STATS_URL"):
         monkeypatch.delenv(k, raising=False)
     mod = importlib.import_module("fair_queue.fair_queue_plugin")
     importlib.reload(mod)
@@ -172,6 +176,75 @@ def test_history_records_finished_requests(make_handler):
         2, "2/2", True, {"p": 10, "c": 5})
     assert e["err"] == "timeout" and e["wait"] == 1.5
     assert e["seconds"] >= 0
+
+
+def test_csv_log_disabled_by_default(make_handler, tmp_path):
+    h = make_handler()                      # no QUEUE_CSV_LOG
+    assert h.csv_path == ""
+    h._history_add({"ts": time.time(), "model": "m", "user": "u",
+                    "session": "s", "ok": True, "err": None}, "u")
+    assert list(tmp_path.iterdir()) == []   # nothing written anywhere
+
+
+def test_csv_log_appends_one_line_per_request(make_handler, tmp_path):
+    import csv
+    path = tmp_path / "queue.csv"
+    h = make_handler(QUEUE_CSV_LOG=str(path))
+    h._scheduler_for("model-a")
+    h._acquired["r1"] = ("u1", time.monotonic(), "model-a", {
+        "user": "vasya", "key": "jwt", "session": "chat-7", "stream": True,
+        "wait": 2.5, "ahead": 3, "busy": "2/2",
+    })
+    h._release({"metadata": {"fair_queue_rid": "r1"}}, None, ok=True,
+               usage={"p": 127540, "c": 1024, "cached": 126880},
+               timings={"prompt_per_second": 21.8,
+                        "predicted_per_second": 16.9})
+    h._record(("u1", time.monotonic(), "model-a", {"user": "pete"}), False,
+              error='client disconnected, "why?"')   # comma+quote must escape
+    with open(path, newline="") as fh:
+        rows = list(csv.reader(fh))
+    assert rows[0] == list(h._CSV_FIELDS)
+    by_model = {r[rows[0].index("error")]: r for r in rows[1:]}
+    done = rows[1]
+    assert done[rows[0].index("model")] == "model-a"
+    assert done[rows[0].index("user")] == "vasya"
+    # full numbers, never shortened to 127K
+    assert done[rows[0].index("prompt_tokens")] == "127540"
+    assert done[rows[0].index("completion_tokens")] == "1024"
+    assert done[rows[0].index("prefill_tok_s")] == "21.8"
+    # the session id is a hash, the real one is not in the file
+    assert done[rows[0].index("session")] == hashlib.sha256(
+        b"chat-7").hexdigest() and "chat-7" not in path.read_text()
+    # quotes and commas survive a CSV round trip
+    assert rows[2][rows[0].index("error")] == 'client disconnected, "why?"'
+    assert '"client disconnected, ""why' in path.read_text()
+    # the file is not a window: more requests than QUEUE_HISTORY_LIMIT all land
+    for i in range(120):
+        h._history_add({"ts": time.time(), "model": "m", "user": f"u{i}",
+                        "session": "", "ok": True, "err": None, "match": None},
+                       f"u{i}")
+    assert len(path.read_text().splitlines()) == 1 + 2 + 120
+    assert len(h._csv_pending) == 0 and len(h.history) == h.history.maxlen
+
+
+def test_csv_log_waits_for_backend_join(make_handler, tmp_path):
+    """With backend stats on, the line is written once the VRAM hit number has
+    arrived (or after the join window), not before."""
+    import csv
+    path = tmp_path / "q.csv"
+    h = make_handler(QUEUE_CSV_LOG=str(path),
+                     QUEUE_BACKEND_STATS_URL="http://backend.invalid/metrics")
+    h._record(("g", time.monotonic(), "m", {"user": "g"}), True,
+              usage={"p": 500, "c": 20, "cached": 0})
+    assert path.exists() is False                  # still pending the join
+    h._backend["x"] = {"end": time.time(), "p": 500, "c": 20,
+                       "hit": 0.93, "pcie": 0.01}
+    h._history_snapshot()
+    with open(path, newline="") as fh:
+        rows = list(csv.reader(fh))
+    assert rows[1][rows[0].index("vram_hit")] == "0.93"
+    assert rows[1][rows[0].index("pcie_share")] == "0.01"
+    assert h._csv_pending == deque()
 
 
 def test_backend_timings_captured(make_handler):

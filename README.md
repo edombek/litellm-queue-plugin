@@ -83,6 +83,7 @@ Proxy env:
 | `QUEUE_BACKEND_STATS_URL` | - | backend endpoint with per-request numbers (Strata: `http://<backend>:8080/metrics`); enables the History `VRAM hit` column |
 | `QUEUE_BACKEND_STATS_TOKEN` | - | bearer token for that endpoint |
 | `QUEUE_BACKEND_STATS_INTERVAL` | 2 | seconds between polls of that endpoint |
+| `QUEUE_CSV_LOG` | - | path of a CSV file that gets one appended line per finished request (off by default) |
 | `QUEUE_HISTORY_LIMIT` | 100 | dashboard history table size |
 | `JWT_SECRET` | — | HS256 secret for client JWT sign-in |
 | `JWT_ALGORITHM` | HS256 | JWT algorithm |
@@ -147,6 +148,23 @@ predicted start order** (the simulator matches the dispatcher):
 | `Result` | `done` or the error message (hover for the full text) |
 
 No prompts, no request text, no controls.
+
+### CSV log (optional)
+
+`QUEUE_CSV_LOG=/data/queue_logs/queue-history.csv` — a path inside the
+proxy container; mount a host folder so the file survives restarts.  Every
+finished request is appended as one line: the file is **not** the last-N
+window of the dashboard, it keeps everything, and the plugin writes it line
+by line without holding the table in memory.  With
+`QUEUE_BACKEND_STATS_URL` set, a line is written once the backend numbers
+have been joined (within ~45 s), so `vram_hit` is filled there too.
+
+Columns: `time, ts, model, group, user, key, session, stream, wait_s,
+work_s, ahead, busy, prompt_tokens, completion_tokens, cached_tokens,
+prefill_tok_s, decode_tok_s, vram_hit, pcie_share, ok, error`.  Token counts
+are full integers (no rounding, no `K`), `session` is a SHA-256 hash — the
+client's real id never reaches the file.  Rotation is yours (logrotate or a
+cron trim); the plugin only ever appends.
 
 ## Tests
 

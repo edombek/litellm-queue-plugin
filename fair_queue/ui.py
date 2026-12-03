@@ -59,7 +59,17 @@ _PAGE = """<!doctype html>
   .err  { color: #f85149; }
   .pos  { color: #8b949e; }
   .ctx  { color: #8b949e; }
-  .hl   { background: #1d2a3a; border-radius: 3px; }
+  .hl   { background: #1d2a3a !important; border-radius: 3px; }
+  /* alternating tints by row AND column: with so many columns the eye
+     needs a checkerboard to follow one cell across and down */
+  tbody tr:nth-child(odd)  td:nth-child(odd)
+                        { background: #11151a; }
+  tbody tr:nth-child(odd)  td:nth-child(even)
+                        { background: #161c23; }
+  tbody tr:nth-child(even) td:nth-child(odd)
+                        { background: #161c23; }
+  tbody tr:nth-child(even) td:nth-child(even)
+                        { background: #1b222b; }
   h2 { font-size: .95rem; font-weight: 600; color: #8b949e;
        margin-top: 1.6rem; }
   #histlegend { color: #6e7681; font-size: .78rem; margin: 0 0 .6rem;
@@ -128,11 +138,9 @@ function fmtTime(ts) {
     .toLocaleTimeString([], {hour: "2-digit", minute: "2-digit",
                              second: "2-digit"});
 }
-function fmtCtx(n) {
+function fmtNum(n) {
   if (n == null) return "";
-  if (n < 1000) return String(n);
-  if (n < 1000000) return (Math.round(n / 100) / 10) + "K";
-  return (Math.round(n / 100000) / 10) + "M";
+  return n.toLocaleString("en-US");   // full digits, no K/M abbreviation
 }
 function render(d) {
   const mode = d.group_by || "user";
@@ -160,7 +168,7 @@ function render(d) {
     "</td><td>" + fmt(r.seconds) +
     "</td></tr>").join("");
   document.getElementById("hrows").innerHTML = (d.history || []).map((r) => {
-    const num = (v) => v == null ? "" : fmtCtx(v);
+    const num = (v) => v == null ? "" : fmtNum(v);
     const ch = (r.usage && r.usage.cached != null && r.usage.p) ?
       Math.round(100 * r.usage.cached / r.usage.p) + "%" : "";
     const rpref = r.spd_pre == null ? "" : Math.round(r.spd_pre);
@@ -302,9 +310,26 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
             "user": info.get("user") or user,
             "key": info.get("key", ""),
             "session": _hash_session(info.get("session", "")),
-            "state": "parked" if w.get("parked") else "waiting",
+            "state": "waiting",
             "seconds": w["waited"],
         })
+    # parked positions: the client dropped, the place in line is kept until
+    # a retry reattaches or QUEUE_PARK_TTL expires.  They cannot start on
+    # their own, so no predicted # is given - listed last, marked parked.
+    for u in snap["users"]:
+        for w in u["waiting_detail"]:
+            if not w.get("parked"):
+                continue
+            info = w["info"] or {}
+            rows.append({
+                "pos": None,
+                "model": model,
+                "user": info.get("user") or u["user"],
+                "key": info.get("key", ""),
+                "session": _hash_session(info.get("session", "")),
+                "state": "parked",
+                "seconds": w["waited"],
+            })
     return rows
 
 
