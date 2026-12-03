@@ -16,6 +16,7 @@ proxy process, so `--num_workers 1` is mandatory.
 | Queue identity (what one FIFO + one running request applies to) | `QUEUE_GROUP_BY`: `user` (default) / `key` / `session` | env |
 | Max waiters in the queue | `QUEUE_MAX_PENDING` (default 64) | env |
 | Max wait for a slot, seconds | `QUEUE_WAIT_TIMEOUT` (default 900) | env |
+| Queue position survives client disconnect, seconds | `QUEUE_PARK_TTL` (default 120, 0 = off) | env |
 | Dashboard history size | `QUEUE_HISTORY_LIMIT` (default 100) | env |
 | Read-only dashboard port | `QUEUE_UI_PORT` (default 4001, 0 = off) | env |
 | JWT signing secret (HS256) | `JWT_SECRET` (JWT sign-in off without it) | env |
@@ -47,6 +48,17 @@ proxy process, so `--num_workers 1` is mandatory.
    served users; among themselves **in first-request arrival order**.
 5. When a slot frees, the dispatcher takes the head of the queue among users
    that have a waiting request and nothing in flight.
+6. **A client disconnect does not throw the request to the tail.**
+   - *while waiting*: the entry stays **parked** in the queue for
+     `QUEUE_PARK_TTL` seconds (default 120, `0` disables). It keeps its
+     place in the ordering but cannot be granted a slot - capacity is never
+     idled for an absent client, later live waiters are served meanwhile.
+     An identical retry (same body fingerprint: model + messages + tools)
+     from the same queue group **reattaches to the parked entry** and
+     continues from the same place. After the TTL the park is dropped.
+   - *mid-request*: the slot is released immediately, and since an abort
+     is not a success (rule 3) the group keeps its place in the global
+     rotation - its retry is served in the old turn.
 
 ## Request completion (when the slot is released)
 

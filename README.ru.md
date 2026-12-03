@@ -11,6 +11,9 @@ English: [docs/AGREEMENTS.md](docs/AGREEMENTS.md)):
   (`QUEUE_MODELS` / `QUEUE_SKIP_MODELS`); пропускаемые модели идут напрямую;
 - **группа очереди — пользователь** (можно ключ или сессия —
   `QUEUE_GROUP_BY`, default `user`);
+- **при переподключении место сохраняется** — если клиент отвалился, пока
+  ждал, позиция паркуется (`QUEUE_PARK_TTL`); точно такой же повтор
+  продолжает с этого места, а не с конца;
 - **N слотов всего** (`QUEUE_CAPACITY`) — не более N одновременных запросов к
   бэкенду;
 - **строгий FIFO внутри пользователя** — максимум один запрос юзера в работе,
@@ -36,8 +39,8 @@ English: [docs/AGREEMENTS.md](docs/AGREEMENTS.md)):
 litellm-queue-plugin/
 ├── docs/
 │   ├── AGREEMENTS.ru.md      правила очереди (спецификация)
-│   ├── installation.ru.md    обязательные шаги установки
-│   └── config.ru.md          полный справочник настроек
+│   ├── INSTALLATION.ru.md    обязательные шаги установки
+│   └── CONFIG.ru.md          полный справочник настроек
 ├── fair_queue/
 │   ├── scheduler.py          ядро FairScheduler (без зависимости от litellm)
 │   ├── fair_queue_plugin.py  хуки LiteLLM: auth, pre/post-call, streaming
@@ -51,8 +54,8 @@ litellm-queue-plugin/
 ```
 
 Установка — обязательные предварительные условия:
-[docs/installation.ru.md](docs/installation.ru.md)
-(English: [docs/installation.md](docs/installation.md)).
+[docs/INSTALLATION.ru.md](docs/INSTALLATION.ru.md)
+(English: [docs/INSTALLATION.md](docs/INSTALLATION.md)).
 
 ## Установка
 
@@ -103,6 +106,7 @@ general_settings:
 | `QUEUE_GROUP_BY` | user | признак очереди: `user`, `key` или `session` |
 | `QUEUE_MAX_PENDING` | 64 | максимум ожидающих (на модель) |
 | `QUEUE_WAIT_TIMEOUT` | 900 | потолок ожидания слота, сек |
+| `QUEUE_PARK_TTL` | 120 | секунд место в очереди переживает обрыв клиента во время ожидания (0 = выкл) |
 | `QUEUE_UI_PORT` | 4001 | порт дашборда (`0` — выключен) |
 | `QUEUE_HISTORY_LIMIT` | 100 | размер таблицы истории на дашборде |
 | `JWT_SECRET` | — | секрет HS256 для JWT-входа клиентов |
@@ -114,7 +118,7 @@ general_settings:
 обязан быть **больше** очереди плагина: это предохранитель, а не планировщик.
 
 Полный справочник настроек (все переменные, defaults, взаимодействие с конфигом
-прокси, пример): [docs/config.ru.md](docs/config.ru.md).
+прокси, пример): [docs/CONFIG.ru.md](docs/CONFIG.ru.md).
 
 ## Вход и идентичность
 

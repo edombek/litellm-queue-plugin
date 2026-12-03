@@ -31,7 +31,8 @@ class QueueWaitTimeoutError(Exception):
 
 @dataclass
 class _UserState:
-    # each waiter: {"fut": Future, "info": dict|None, "queued_at": float}
+    # each waiter: {"fut": Future, "info": dict|None, "queued_at": float,
+    #               "key": str|None, "parked_at": float|None}
     waiters: Deque[dict] = field(default_factory=deque)
     inflight: bool = False
     running: Optional[dict] = None  # {"info": dict|None, "started_at": float}
@@ -44,12 +45,17 @@ class FairScheduler:
         capacity: int = 2,
         max_pending: Optional[int] = None,
         wait_timeout: Optional[float] = None,
+        park_ttl: Optional[float] = None,
     ) -> None:
         if capacity < 1:
             raise ValueError("capacity must be >= 1")
         self.capacity = capacity
         self.max_pending = max_pending
         self.wait_timeout = wait_timeout
+        # seconds a queue position survives its caller (client disconnect):
+        # an identical retry reattaches and continues from the same place.
+        # None = never park (positions are dropped on cancel).
+        self.park_ttl = park_ttl
 
         # Ordering invariant of self._order:
         #   newcomers (ever_succeeded=False) first, in arrival order,
@@ -106,14 +112,35 @@ class FairScheduler:
 
     def _dispatch(self) -> None:
         now = time.monotonic()
+        # purge expired parked positions even when no slot is free to grant
+        if self.park_ttl is not None:
+            for st in self._users.values():
+                while (st.waiters
+                       and st.waiters[0].get("parked_at") is not None
+                       and now - st.waiters[0]["parked_at"] > self.park_ttl):
+                    st.waiters.popleft()
+                    self._pending -= 1
         while self._inflight < self.capacity:
             target = None
             for user in self._order:
                 st = self._users[user]
-                while st.waiters and st.waiters[0]["fut"].cancelled():
-                    st.waiters.popleft()
-                    self._pending -= 1
-                if st.waiters and not st.inflight:
+                while st.waiters:
+                    w = st.waiters[0]
+                    parked = w.get("parked_at")
+                    if parked is not None:
+                        if (self.park_ttl is not None
+                                and now - parked > self.park_ttl):
+                            st.waiters.popleft()   # parked too long - drop
+                            self._pending -= 1
+                            continue
+                        break  # holds its place but cannot be granted
+                    if w["fut"].cancelled():
+                        st.waiters.popleft()
+                        self._pending -= 1
+                        continue
+                    break
+                if st.waiters and not st.inflight \
+                        and st.waiters[0].get("parked_at") is None:
                     target = (user, st)
                     break
             if target is None:
@@ -130,25 +157,48 @@ class FairScheduler:
 
     # -------------------------------------------------------------- acquire
 
-    async def acquire(self, user: str, info: Optional[dict] = None) -> None:
+    async def acquire(self, user: str, info: Optional[dict] = None,
+                      key: Optional[str] = None) -> None:
         """Enqueue a request for `user` and wait for a slot.
 
         `info` is an optional observability dict (key, session, rid...) that
         shows up in snapshot() and therefore in the web dashboard.
+
+        `key` (when set and park_ttl is on) preserves the queue position if
+        the caller vanishes (client disconnect cancels the request): the
+        entry stays in the queue as "parked" and an identical acquire with
+        the same key reattaches to it instead of going to the tail.
 
         Raises QueueFullError when the queue is full, QueueWaitTimeoutError
         after wait_timeout, asyncio.CancelledError when the caller is gone
         (client disconnected while waiting) - in all these cases no slot is
         held.
         """
-        if self.max_pending is not None and self._pending >= self.max_pending:
-            raise QueueFullError(f"queue is full ({self.max_pending} waiting)")
-
         st = self._get_or_create(user)
-        fut = asyncio.get_running_loop().create_future()
-        entry = {"fut": fut, "info": dict(info or {}), "queued_at": time.monotonic()}
-        st.waiters.append(entry)
-        self._pending += 1
+        entry = None
+        if key is not None and self.park_ttl is not None:
+            entry = next(
+                (e for e in st.waiters
+                 if e.get("key") == key and e.get("parked_at") is not None),
+                None,
+            )
+        if entry is None:
+            if self.max_pending is not None and self._pending >= self.max_pending:
+                raise QueueFullError(f"queue is full ({self.max_pending} waiting)")
+            fut = asyncio.get_running_loop().create_future()
+            entry = {"fut": fut, "info": dict(info or {}),
+                     "queued_at": time.monotonic(), "key": key,
+                     "parked_at": None}
+            st.waiters.append(entry)
+            self._pending += 1
+        else:
+            # reattach: take over the parked entry's place and give it a
+            # live future
+            fut = asyncio.get_running_loop().create_future()
+            entry["fut"] = fut
+            entry["parked_at"] = None
+            if info:
+                entry["info"] = dict(info)
         self._dispatch()
 
         try:
@@ -159,11 +209,15 @@ class FairScheduler:
         except (asyncio.CancelledError, asyncio.TimeoutError, TimeoutError) as exc:
             granted = fut.done() and not fut.cancelled()
             if not granted:
-                try:
-                    st.waiters.remove(entry)
-                    self._pending -= 1
-                except ValueError:
-                    pass  # already picked by the dispatcher in this iteration
+                if (isinstance(exc, asyncio.CancelledError) and key is not None
+                        and self.park_ttl is not None and entry in st.waiters):
+                    entry["parked_at"] = time.monotonic()  # hold the place
+                else:
+                    try:
+                        st.waiters.remove(entry)
+                        self._pending -= 1
+                    except ValueError:
+                        pass  # already picked by the dispatcher in this iteration
             self._maybe_drop(user)
             if granted:
                 # the slot was granted between cancellation and pickup -
@@ -219,9 +273,10 @@ class FairScheduler:
                     "elapsed": round(now - st.running["started_at"], 1),
                 }
             entry["waiting_detail"] = [
-                {"info": w["info"], "waited": round(now - w["queued_at"], 1)}
+                {"info": w["info"], "waited": round(now - w["queued_at"], 1),
+                 "parked": w.get("parked_at") is not None}
                 for w in st.waiters
-                if not w["fut"].cancelled()
+                if w.get("parked_at") is not None or not w["fut"].cancelled()
             ]
             users.append(entry)
         return {

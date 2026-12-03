@@ -13,12 +13,12 @@ from fair_queue.scheduler import (
 STEP = 0.01
 
 
-async def _spawn(sched, log, user, dur, ok=True, info=None):
+async def _spawn(sched, log, user, dur, ok=True, info=None, key=None):
     """acquire -> start -> dur -> release(ok)."""
 
     async def run():
         try:
-            await sched.acquire(user, info=info)
+            await sched.acquire(user, info=info, key=key)
         except Exception as e:  # QueueFull/Timeout
             log.append(("err", user, type(e).__name__))
             raise
@@ -241,3 +241,66 @@ async def test_snapshot_carries_observation_info():
     await asyncio.gather(t1, t2)
     snap = sched.snapshot()
     assert all(u["running"] is None for u in snap["users"])
+
+
+# --------------------------------------------------- parked positions (reconnect)
+
+@pytest.mark.asyncio
+async def test_parked_position_survives_disconnect_and_retry_reattaches():
+    """Client vanishes while waiting -> the entry stays parked (place held);
+    an identical retry (same key) continues from that place, not the tail."""
+    sched = FairScheduler(capacity=1, park_ttl=10)
+    log = []
+    tA = await _spawn(sched, log, "A", 0.25)              # holds the slot
+    tB = await _spawn(sched, log, "B", 0.05, key="fb")    # waiting
+    tC = await _spawn(sched, log, "C", 0.05, key="fc")    # waiting behind B
+    await asyncio.sleep(STEP)
+    tB.cancel()                                           # disconnect
+    await asyncio.sleep(STEP)
+    snap = sched.snapshot()
+    assert snap["pending"] == 2                           # B not dropped
+    b = next(u for u in snap["users"] if u["user"] == "B")
+    assert b["waiting"] == 1
+    assert b["waiting_detail"][0]["parked"] is True
+
+    tB2 = await _spawn(sched, log, "B", 0.05, key="fb")   # identical retry
+    await asyncio.sleep(STEP)
+    b = next(u for u in sched.snapshot()["users"] if u["user"] == "B")
+    assert b["waiting_detail"][0]["parked"] is False      # reattached in place
+
+    await asyncio.gather(tA, tB2, tC)
+    starts = [e[1] for e in log if e[0] == "start"]
+    assert starts == ["A", "B", "C"]                      # B kept its place
+
+
+@pytest.mark.asyncio
+async def test_parked_position_expires_after_ttl():
+    sched = FairScheduler(capacity=1, park_ttl=0.05)
+    log = []
+    tA = await _spawn(sched, log, "A", 0.25)
+    tB = await _spawn(sched, log, "B", 0.05, key="fb")
+    await asyncio.sleep(STEP)
+    tB.cancel()
+    await asyncio.sleep(STEP)
+    assert sched.snapshot()["pending"] == 1               # parked
+    await asyncio.sleep(0.08)                             # TTL elapses
+    tD = await _spawn(sched, log, "D", 0.05, key="fd")    # dispatch purges
+    snap = sched.snapshot()
+    b = next((u for u in snap["users"] if u["user"] == "B"), None)
+    assert b is None or b["waiting"] == 0
+    await asyncio.gather(tA, tD)
+    starts = [e[1] for e in log if e[0] == "start"]
+    assert starts == ["A", "D"]
+
+
+@pytest.mark.asyncio
+async def test_no_park_without_park_ttl_position_dropped_on_cancel():
+    """Default scheduler (park_ttl=None): cancelled waiters leave at once."""
+    sched = FairScheduler(capacity=1)
+    tA = await _spawn(sched, [], "A", 0.10)
+    tB = await _spawn(sched, [], "B", 0.01, key="fb")
+    await asyncio.sleep(STEP)
+    tB.cancel()
+    await asyncio.sleep(STEP)
+    assert sched.snapshot()["pending"] == 0
+    await asyncio.gather(tA)

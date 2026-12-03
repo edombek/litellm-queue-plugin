@@ -28,6 +28,8 @@ Other configuration (env of the litellm container):
   QUEUE_MAX_PENDING     max queued waiters per model (default 64)
   QUEUE_HISTORY_LIMIT   dashboard history size (default 100)
   QUEUE_WAIT_TIMEOUT    max wait for a slot, seconds (default 900)
+   QUEUE_PARK_TTL        seconds a waiting request keeps its queue position
+                         after the client disconnects (default 120, 0=off)
   QUEUE_UI_PORT         read-only dashboard port (default 4001, 0 = disabled)
   JWT_SECRET            HS256 secret (JWT sign-in disabled without it)
   JWT_ALGORITHM         default HS256
@@ -38,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import time
@@ -110,6 +113,13 @@ class FairQueueHandler(CustomLogger):
             )
             group_by = "user"
         self.group_by = group_by
+        # seconds a queue position survives its caller (client disconnect);
+        # an identical retry reattaches to the parked position. 0 disables.
+        park = _env_int("QUEUE_PARK_TTL", 120)
+        self.park_ttl = float(park) if park > 0 else None
+        # chars -> tokens ratio for the Context column: starts at 1/4
+        # (English default), self-calibrates from real backend usage
+        self._tokens_per_char = 0.25
 
         # one FairScheduler per queued model_name, created lazily
         self.schedulers: dict[str, FairScheduler] = {}
@@ -136,6 +146,7 @@ class FairQueueHandler(CustomLogger):
                 capacity=self.model_capacity.get(model, self.capacity_default),
                 max_pending=self.max_pending,
                 wait_timeout=self.wait_timeout,
+                park_ttl=self.park_ttl,
             )
             self.schedulers[model] = sched
         return sched
@@ -207,9 +218,8 @@ class FairQueueHandler(CustomLogger):
         return f"call-{rid[:8]}"
 
     @staticmethod
-    def _context_estimate(data: dict) -> int:
-        """Approximate prompt size in tokens (chars/4 heuristic - good
-        enough for the dashboard, no tokenizer call on the hot path)."""
+    def _prompt_chars(data: dict) -> int:
+        """Raw character volume of the prompt (messages, tools, system)."""
         total = 0
         msgs = data.get("messages")
         if isinstance(msgs, list):
@@ -228,7 +238,17 @@ class FairQueueHandler(CustomLogger):
             v = data.get(extra)
             if isinstance(v, str):
                 total += len(v)
-        return total // 4
+        return total
+
+    def _context_estimate(self, data: dict) -> int:
+        """Approximate prompt size in tokens: chars x calibrated ratio.
+
+        The chars/4 default fits English; Russian/code tokenizes denser.
+        Every successful response with backend usage feeds the true
+        tokens-per-char ratio (EWMA), so the estimate converges to what
+        the model's tokenizer actually produces.
+        """
+        return int(self._prompt_chars(data) * self._tokens_per_char)
 
     @staticmethod
     def _rid(request_data: Any) -> Optional[str]:
@@ -252,6 +272,13 @@ class FairQueueHandler(CustomLogger):
                 error: Optional[str] = None) -> None:
         """Append a finished request to the dashboard history (newest first)."""
         group, started, model, info = entry
+        chars = info.get("chars")
+        if ok and chars and usage and usage.get("p"):
+            # self-calibrate the chars->tokens ratio from real usage (EWMA)
+            ratio = usage["p"] / chars
+            self._tokens_per_char = max(
+                0.1, min(1.2,
+                         0.7 * self._tokens_per_char + 0.3 * ratio))
         self.history.appendleft({
             "ts": time.time(),
             "model": model,
@@ -280,6 +307,25 @@ class FairQueueHandler(CustomLogger):
         if p is None and c is None:
             return None
         return {"p": p, "c": c}
+
+    @staticmethod
+    def _fingerprint(data: dict) -> str:
+        """Stable identity of the request body (model + messages + tools).
+
+        A client retry of a dropped request sends the same body, so both
+        share a fingerprint - that lets the retry reattach to the queue
+        position its dead twin left parked.
+        """
+        h = hashlib.sha256()
+        h.update(str(data.get("model", "")).encode())
+        try:
+            h.update(json.dumps(
+                [data.get("messages"), data.get("tools")],
+                sort_keys=True, ensure_ascii=False, default=str,
+            ).encode("utf-8", "replace"))
+        except (TypeError, ValueError):  # pragma: no cover - defensive
+            h.update(str(data.get("messages", "")).encode("utf-8", "replace"))
+        return h.hexdigest()[:16]
 
     def _release(self, request_data: Any, user_api_key_dict: Any, ok: bool,
                  usage: Optional[dict] = None, error: Optional[str] = None
@@ -361,11 +407,13 @@ class FairQueueHandler(CustomLogger):
 
         sched = self._scheduler_for(model)
         snap = sched.snapshot()
+        chars = self._prompt_chars(data)
         info = {
             "user": self._user_of(user_api_key_dict) or "",
             "key": self._key_label(user_api_key_dict),
             "session": self._session_of(data, rid),
             "context": self._context_estimate(data),
+            "chars": chars,                 # raw size, feeds the calibration
             "stream": bool(data.get("stream")),
             # queue situation at arrival (for the history table)
             "ahead": snap["pending"],
@@ -375,7 +423,8 @@ class FairQueueHandler(CustomLogger):
 
         t_enqueue = time.monotonic()
         try:
-            await sched.acquire(group, info=info)
+            await sched.acquire(group, info=info,
+                                key=self._fingerprint(data))
         except QueueFullError as e:
             raise HTTPException(
                 status_code=503,
@@ -394,6 +443,23 @@ class FairQueueHandler(CustomLogger):
                 },
                 headers={"Retry-After": "1"},
             ) from e
+        except asyncio.CancelledError:
+            # the client went away while waiting: the scheduler parks the
+            # position (QUEUE_PARK_TTL) so an identical retry continues from
+            # the same place; log it so the disconnect is visible on the
+            # dashboard history
+            self.history.appendleft({
+                "ts": time.time(), "model": model,
+                "user": info["user"] or group, "key": info["key"],
+                "session": info["session"], "context": info["context"],
+                "wait": round(time.monotonic() - t_enqueue, 1),
+                "seconds": None,
+                "ahead": info["ahead"], "busy": info["busy"],
+                "stream": info["stream"], "usage": None, "ok": False,
+                "err": "client disconnected while waiting "
+                       "(queue position parked)",
+            })
+            raise
 
         info["wait"] = round(time.monotonic() - t_enqueue, 1)
         self._acquired[rid] = (group, time.monotonic(), model, info)

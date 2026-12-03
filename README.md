@@ -21,6 +21,9 @@ Rules (full spec in [docs/AGREEMENTS.md](docs/AGREEMENTS.md), Russian:
 - **newcomers first** — users without any success are treated as having an
   infinitely old success and stand before all served users (among themselves in
   arrival order);
+- **reconnects keep their place** — if the client drops while waiting, the
+  position is parked (`QUEUE_PARK_TTL`); an identical retry continues from
+  that place, not from the tail;
 - **streams hold their slot** until the body is fully consumed; a client abort
   mid-stream releases the slot but is not counted as a success;
 - queue overflow or wait longer than `QUEUE_WAIT_TIMEOUT` -> `503`
@@ -34,8 +37,8 @@ State lives in the memory of one proxy process — run with `--num_workers 1`.
 litellm-queue-plugin/
 ├── docs/
 │   ├── AGREEMENTS.md         queue rules (spec; RU: AGREEMENTS.ru.md)
-│   ├── installation.md       mandatory setup steps (RU: installation.ru.md)
-│   └── config.md             full settings reference (RU: config.ru.md)
+│   ├── INSTALLATION.md       mandatory setup steps (RU: INSTALLATION.ru.md)
+│   └── CONFIG.md             full settings reference (RU: CONFIG.ru.md)
 ├── fair_queue/
 │   ├── scheduler.py          core FairScheduler (no litellm dependency)
 │   ├── fair_queue_plugin.py  LiteLLM hooks: auth, pre/post-call, streaming
@@ -48,8 +51,8 @@ litellm-queue-plugin/
     └── e2e_config.yaml       proxy config used by the E2E run
 ```
 
-Installation — mandatory prerequisites: [docs/installation.md](docs/installation.md)
-(Russian: [docs/installation.ru.md](docs/installation.ru.md)).
+Installation — mandatory prerequisites: [docs/INSTALLATION.md](docs/INSTALLATION.md)
+(Russian: [docs/INSTALLATION.ru.md](docs/INSTALLATION.ru.md)).
 
 ## Wiring into LiteLLM
 
@@ -75,6 +78,7 @@ Proxy env:
 | `QUEUE_GROUP_BY` | user | queue identity: `user`, `key` or `session` |
 | `QUEUE_MAX_PENDING` | 64 | max queued waiters (per model) |
 | `QUEUE_WAIT_TIMEOUT` | 900 | max wait for a slot, seconds |
+| `QUEUE_PARK_TTL` | 120 | seconds a queue position survives the client disconnecting while waiting (0 = off) |
 | `QUEUE_UI_PORT` | 4001 | dashboard port (`0` disables it) |
 | `QUEUE_HISTORY_LIMIT` | 100 | dashboard history table size |
 | `JWT_SECRET` | — | HS256 secret for client JWT sign-in |
@@ -87,7 +91,7 @@ router-level safety net. The proxy's admission gate
 queue — it is a fuse, not a scheduler.
 
 Full settings reference (every variable, defaults, interaction with proxy
-config, worked example): [docs/config.md](docs/config.md).
+config, worked example): [docs/CONFIG.md](docs/CONFIG.md).
 
 ## Sign-in and identity
 

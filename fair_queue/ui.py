@@ -215,13 +215,23 @@ def _predict(snap: dict) -> list[tuple[str, int]]:
     )
 
     predicted: list[tuple[str, int]] = []
+    parked = {name: [w.get("parked") for w in u["waiting_detail"]]
+              for name, u in users.items()}
     while any(waiters[n] for n in order):
         while inflight < capacity:
-            pick = next((n for n in order if waiters[n] and not running[n]),
-                        None)
+            pick, wi = None, None
+            for n in order:
+                if running[n]:
+                    continue
+                # parked positions cannot start until reattached/expired
+                idx = next((i for i in waiters[n] if not parked[n][i]), None)
+                if idx is not None:
+                    pick, wi = n, idx
+                    break
             if pick is None:
                 break
-            predicted.append((pick, waiters[pick].pop(0)))
+            waiters[pick].remove(wi)
+            predicted.append((pick, wi))
             running[pick] = True
             inflight += 1
             finishing.append(pick)
@@ -270,7 +280,7 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
             "key": info.get("key", ""),
             "session": _hash_session(info.get("session", "")),
             "context": info.get("context"),
-            "state": "waiting",
+            "state": "parked" if w.get("parked") else "waiting",
             "seconds": w["waited"],
         })
     return rows

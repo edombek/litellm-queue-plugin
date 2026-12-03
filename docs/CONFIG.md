@@ -42,6 +42,7 @@ Related proxy settings the plugin depends on (not owned by the plugin):
 | `QUEUE_GROUP_BY` | `user` | queue identity: `user` (auth user_id / key identity), `key` (the exact credential, hashed), `session` (`metadata.session_id`; falls back to per-call id) |
 | `QUEUE_MAX_PENDING` | `64` | max waiters per model queue; beyond it - instant 503 |
 | `QUEUE_WAIT_TIMEOUT` | `900` | max seconds a request waits for a slot; then 503 |
+| `QUEUE_PARK_TTL` | `120` | seconds a waiting request keeps its queue position after the client disconnects; an identical retry reattaches to it (0 = off) |
 | `QUEUE_HISTORY_LIMIT` | `100` | completed requests kept in the dashboard history table |
 | `QUEUE_REGISTRY_TTL` | `1900` | internal safety net: how long a lost slot record may live before being force-released (seconds); keep >= `QUEUE_WAIT_TIMEOUT` + max generation time |
 
