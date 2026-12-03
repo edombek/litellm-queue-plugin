@@ -138,7 +138,7 @@ predicted start order** (the simulator matches the dispatcher):
 | `Time` | when the request finished |
 | `Wait` | seconds waiting for a slot (0 = got one right away) |
 | `Work` | seconds holding the slot (stream: until the last chunk) |
-| `Queue at arrival` | `N ahead, X/Y busy` — queue situation at arrival: N already waiting, X of Y slots busy |
+| `Queue at arrival`: `ahead` / `busy` | the queue as this request found it: how many requests were already waiting (`ahead`) and how many slots were busy then (`busy`, e.g. `2/2`) |
 | `Strm` | streaming request (`stream: true`) |
 | `Tokens`: `prompt` / `answer` | tokens counted by the backend: the size of the prompt and the length of the answer |
 | `Speed, t/s`: `prefill` / `decode` | tokens per second measured by the backend: how fast it read the prompt (prefill) and how fast it wrote the answer (decode); empty for backends that don't report it (Strata `timings`) |

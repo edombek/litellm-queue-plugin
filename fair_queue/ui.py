@@ -81,8 +81,8 @@ _PAGE = """<!doctype html>
 <h2>History (last requests)</h2>
 <div id="histlegend">Time: when the request finished &middot; Wait: time spent
 waiting for a slot &middot; Work: time holding the slot &middot; Queue at
-arrival: how many requests were already waiting ("N ahead") and how many
-slots were busy ("X/Y busy") when this request entered the queue &middot;
+arrival: how many requests were already waiting when this one entered the
+queue (ahead) and how many of the slots were busy (busy) &middot;
 Strm: streaming request &middot; Tokens: how many tokens the prompt and
 the answer took (counted by the backend) &middot; Speed, t/s: how fast the
 backend read the prompt (prefill) and wrote the answer (decode) &middot;
@@ -96,14 +96,16 @@ slower) &middot; Result: done or error (hover for message)</div>
              <th rowspan=2 id="h-key">Key</th><th rowspan=2 id="h-session">Session (hash)</th>
              <th rowspan=2 title="seconds waiting for a slot">Wait</th>
              <th rowspan=2 title="seconds holding the slot">Work</th>
-             <th rowspan=2 title="queue situation when the request arrived: N requests ahead / X of Y slots busy">Queue at arrival</th>
+             <th colspan=2 title="the queue as it was when this request arrived">Queue at arrival</th>
              <th rowspan=2 title="streaming request">Strm</th>
              <th colspan=2 title="tokens counted by the backend: the prompt and the answer">Tokens</th>
              <th colspan=2 title="tokens per second measured by the backend: reading the prompt (prefill) and writing the answer (decode)">Speed, t/s</th>
              <th rowspan=2 title="share of the prompt the backend took from its KV cache">Cache</th>
              <th rowspan=2 title="share of the model's expert lookups the backend served straight from VRAM; +N% pci = read over the bus instead (backend-reported, empty without QUEUE_BACKEND_STATS_URL)">VRAM hit</th>
              <th rowspan=2 title="done, or error with message on hover">Result</th></tr>
-        <tr class=sub><th title="prompt tokens">prompt</th>
+        <tr class=sub><th title="requests already waiting when this one arrived">ahead</th>
+            <th title="slots busy when this one arrived (busy / total)">busy</th>
+            <th title="prompt tokens">prompt</th>
             <th title="generated (completion) tokens">answer</th>
             <th title="prefill: how fast the backend read the prompt">prefill</th>
             <th title="decode: how fast it wrote the answer">decode</th></tr></thead>
@@ -166,16 +168,16 @@ function render(d) {
     const vram = r.hit == null ? "" :
       (100 * r.hit).toFixed(1) + "%" +
       (r.pcie ? " +" + Math.round(100 * r.pcie) + " pci" : "");
-    const ahead = r.ahead == null ? "" :
-      r.ahead + " ahead, " + r.busy + " busy";
     return "<tr><td class=pos>" + fmtTime(r.ts) + "</td><td>" + esc(r.model) +
       "</td><td" + hlCls("user") + ">" + esc(r.user) +
       "</td><td" + hlCls("key") + ">" + esc(r.key) +
       "</td><td" + hlCls("session") + ">" + esc(r.session) +
       "</td><td class=ctx>" + fmt(r.wait) +
       "</td><td class=ctx>" + fmt(r.work) +
-      "</td><td class=ctx title='waiting ahead / busy slots at arrival'>" +
-        esc(ahead) +
+      "</td><td class=ctx title='requests already waiting at arrival'>" +
+        (r.ahead == null ? "" : r.ahead) +
+      "</td><td class=ctx title='busy slots / total slots at arrival'>" +
+        esc(r.busy || "") +
       "</td><td>" + (r.stream ? "yes" : "") +
       "</td><td class=ctx title='prompt tokens'>" + num(r.usage && r.usage.p) +
       "</td><td class=ctx title='completion tokens'>" + num(r.usage && r.usage.c) +
