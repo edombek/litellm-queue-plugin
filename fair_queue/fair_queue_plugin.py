@@ -277,7 +277,7 @@ class FairQueueHandler(CustomLogger):
             "wait": info.get("wait"),          # seconds waiting for a slot
             "seconds": round(time.monotonic() - started, 1),  # work time
             "ahead": info.get("ahead"),        # waiters ahead at arrival
-            "busy": info.get("busy", ""),      # busy slots at arrival
+            "busy": info.get("busy"),         # busy slots at arrival (count)
             "stream": bool(info.get("stream")),
             "usage": usage,                    # {"p","c","cached"} tokens
             "spd_pre": (timings or {}).get("prompt_per_second"),
@@ -564,7 +564,9 @@ class FairQueueHandler(CustomLogger):
             "stream": bool(data.get("stream")),
             # queue situation at arrival (for the history table)
             "ahead": snap["pending"],
-            "busy": f"{snap['inflight']}/{snap['capacity']}",
+            # busy slots, a plain count: the slash form (2/2) was noise -
+            # the total is QUEUE_CAPACITY and it does not change per request
+            "busy": snap["inflight"],
             "rid": rid[:8],
         }
 

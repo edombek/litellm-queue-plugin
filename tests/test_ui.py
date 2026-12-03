@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from fair_queue.scheduler import FairScheduler
+from fair_queue.ui import _PAGE
 from fair_queue.ui import _hash_session as _hash
 from fair_queue.ui import create_app
 
@@ -158,12 +159,25 @@ async def test_parked_position_keeps_its_number():
     assert parked[0]["session"] == _hash("chat-9")
 
 
+def test_token_counts_are_short_on_screen_exact_in_the_api():
+    """The page shortens big token counts (73,631 -> 74K) so the table stays
+    narrow; the JSON payload keeps exact integers and the exact count stays
+    available as the cell's tooltip."""
+    assert "function fmtTok(" in _PAGE
+    assert 'if (n >= 1e4) return Math.round(n / 1e3) + "K";' in _PAGE
+    # token cells use the short form, and their tooltip carries the exact one
+    assert "tok(r.usage && r.usage.p)" in _PAGE
+    assert 'exact(r.usage && r.usage.p)' in _PAGE
+    assert "fmtNum" in _PAGE          # fmtNum survives: it writes the tooltip
+    assert "num(r.usage" not in _PAGE
+
+
 @pytest.mark.asyncio
 async def test_dashboard_history_and_group_mode():
     sched = FairScheduler(capacity=1)
     hist = [{"ts": time.time() - 5, "model": "model-a", "user": "vasya",
              "key": "jwt", "session": "chat-7f",
-             "wait": 2.5, "seconds": 30.0, "ahead": 2, "busy": "1/1",
+             "wait": 2.5, "seconds": 30.0, "ahead": 2, "busy": 1,
              "stream": True, "usage": {"p": 100, "c": 25, "cached": 40},
              "spd_pre": 42.1, "spd_dec": 16.3,
              "hit": 0.815, "pcie": 0.02,
@@ -178,7 +192,7 @@ async def test_dashboard_history_and_group_mode():
         h = data["history"][0]
         assert h["session"] == _hash("chat-7f")
         assert h["age"] >= 5
-        assert (h["ahead"], h["busy"], h["stream"]) == (2, "1/1", True)
+        assert (h["ahead"], h["busy"], h["stream"]) == (2, 1, True)
         assert h["usage"] == {"p": 100, "c": 25, "cached": 40}
         assert (h["spd_pre"], h["spd_dec"]) == (42.1, 16.3)
         assert (h["hit"], h["pcie"]) == (0.815, 0.02)

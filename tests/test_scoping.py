@@ -5,6 +5,7 @@ import asyncio
 import importlib
 import os
 import hashlib
+import re
 import time
 import types
 
@@ -164,7 +165,7 @@ def test_history_records_finished_requests(make_handler):
     rid = "rid1"
     h._acquired[rid] = ("u1", time.monotonic(), "model-a", {
         "user": "vasya", "key": "jwt", "session": "s1", "context": 42,
-        "stream": True, "wait": 1.5, "ahead": 2, "busy": "2/2",
+        "stream": True, "wait": 1.5, "ahead": 2, "busy": 2,
     })
     h._release({"metadata": {"fair_queue_rid": rid}}, None, ok=False,
                usage={"p": 10, "c": 5}, error="timeout")
@@ -173,7 +174,7 @@ def test_history_records_finished_requests(make_handler):
     assert (e["model"], e["user"], e["session"], e["ok"]) == (
         "model-a", "vasya", "s1", False)
     assert (e["ahead"], e["busy"], e["stream"], e["usage"]) == (
-        2, "2/2", True, None)          # an error row reports no token counts
+        2, 2, True, None)              # busy is a count, not "2/2"
     assert e["err"] == "timeout" and e["wait"] == 1.5
     assert e["seconds"] >= 0
 
@@ -193,7 +194,7 @@ def test_csv_log_appends_one_line_per_request(make_handler, tmp_path):
     h._scheduler_for("model-a")
     h._acquired["r1"] = ("u1", time.monotonic(), "model-a", {
         "user": "vasya", "key": "jwt", "session": "chat-7", "stream": True,
-        "wait": 2.5, "ahead": 3, "busy": "2/2",
+        "wait": 2.5, "ahead": 3, "busy": 2,
     })
     h._release({"metadata": {"fair_queue_rid": "r1"}}, None, ok=True,
                usage={"p": 127540, "c": 1024, "cached": 126880},
@@ -225,6 +226,35 @@ def test_csv_log_appends_one_line_per_request(make_handler, tmp_path):
                        f"u{i}")
     assert len(path.read_text().splitlines()) == 1 + 2 + 120
     assert len(h._csv_pending) == 0 and len(h.history) == h.history.maxlen
+
+
+def test_csv_numbers_are_machine_readable(make_handler, tmp_path):
+    """Numbers in the CSV stay machine-readable: full integers, a DOT as the
+    decimal separator, no thousands separators, nothing shortened to 128K."""
+    import csv
+    path = tmp_path / "q.csv"
+    h = make_handler(QUEUE_CSV_LOG=str(path))
+    h._history_add({
+        "ts": 1796324454.032, "model": "model-a", "user": "vasya",
+        "key": "jwt", "session": "chat-7", "wait": 12.5, "seconds": 108.25,
+        "ahead": 3, "busy": 2, "stream": True,
+        "usage": {"p": 127540, "c": 1024, "cached": 126880},
+        "spd_pre": 21.8, "spd_dec": 16.75, "hit": 0.931, "pcie": 0.003,
+        "ok": True, "err": None,
+    }, "vasya")
+    with open(path, newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    row = rows[0]
+    for field in ("ts", "wait_s", "work_s", "busy", "prompt_tokens",
+                  "completion_tokens", "cached_tokens", "prefill_tok_s",
+                  "decode_tok_s", "vram_hit", "pcie_share"):
+        value = row[field]
+        assert value and "," not in value, (field, value)
+        assert re.fullmatch(r"-?\d+(\.\d+)?", value), (field, value)
+        float(value)
+    assert row["prompt_tokens"] == "127540"       # not "128K"
+    assert row["ts"] == "1796324454.032"          # dot, not a comma
+    assert "\t" not in path.read_text()
 
 
 def test_csv_log_waits_for_backend_join(make_handler, tmp_path):

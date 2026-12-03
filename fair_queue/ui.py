@@ -127,7 +127,7 @@ slower) &middot; Result: done or error (hover for message)</div>
              <th rowspan=2 class="ha rs vram" title="share of the model's expert lookups the backend served straight from VRAM; +N% pci = the rest read over the bus instead (backend-reported, empty without QUEUE_BACKEND_STATS_URL)">VRAM hit</th>
              <th rowspan=2 class="hb rs" title="done, or error with message on hover">Result</th></tr>
         <tr class=sub><th class=sb title="requests already waiting when this one arrived">ahead</th>
-            <th class=sa title="slots busy when this one arrived (busy / total)">busy</th>
+            <th class=sa title="how many slots were busy when this request arrived">busy</th>
             <th class=sb title="prompt tokens">prompt</th>
             <th class=sa title="generated (completion) tokens">answer</th>
             <th class=sb title="prefill: how fast the backend read the prompt">prefill</th>
@@ -137,7 +137,8 @@ slower) &middot; Result: done or error (hover for message)</div>
 <div id="status"></div>
 <footer>View-only snapshot of the in-proxy request queues
 (one queue per queued model; capacity-limited slots, per-group FIFO,
-fair rotation by last success). Rows are ordered: running first, then
+fair rotation by last success; each model has QUEUE_CAPACITY slots). Rows
+are ordered: running first, then
 waiting, then parked. The # column is the predicted start position inside
 that model's queue, so two models can both show a #1. A parked row (its
 client dropped) keeps its place in line and shows its number too: it
@@ -158,14 +159,24 @@ function fmtTime(ts) {
 }
 function fmtNum(n) {
   if (n == null) return "";
-  return n.toLocaleString("en-US");   // full digits, no K/M abbreviation
+  return n.toLocaleString("en-US");   // full digits
+}
+function fmtTok(n) {
+  // token counts are what makes this table wide, so on screen they are short
+  // (73,631 -> 74K, 1,240,000 -> 1.2M); under 10K the number is already short
+  // enough to keep exact.  The exact count is in the cell tooltip, and the
+  // CSV log always stores full integers: shortening happens on screen only.
+  if (n == null) return "";
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+  if (n >= 1e4) return Math.round(n / 1e3) + "K";
+  return n.toLocaleString("en-US");
 }
 function render(d) {
   const mode = d.group_by || "user";
   document.getElementById("summary").textContent =
     d.models.map((m) =>
-      m.model + ": " + m.inflight + "/" + m.capacity +
-      " busy, waiting " + m.pending).join(" - ") +
+      m.model + ": " + m.inflight + " busy, waiting "
+      + m.pending).join(" - ") +
     "  |  queue by: " + mode;
   // the queue identity is marked in the live table's header cell only: no
   // tint over the rows, and none at all in the history (a log, not a queue)
@@ -186,7 +197,9 @@ function render(d) {
     "</td><td>" + fmt(r.seconds) +
     "</td></tr>").join("");
   document.getElementById("hrows").innerHTML = (d.history || []).map((r) => {
-    const num = (v) => v == null ? "" : fmtNum(v);
+    const tok = (v) => (v == null ? "" : fmtTok(v));
+    // hovering the shortened number reveals the exact count
+    const exact = (v) => (v == null ? "" : ": " + fmtNum(v));
     const ch = (r.usage && r.usage.cached != null && r.usage.p) ?
       Math.round(100 * r.usage.cached / r.usage.p) + "%" : "";
     const rpref = r.spd_pre == null ? "" : Math.round(r.spd_pre);
@@ -202,11 +215,13 @@ function render(d) {
       "</td><td class=ctx>" + fmt(r.work) +
       "</td><td class=ctx title='requests already waiting at arrival'>" +
         (r.ahead == null ? "" : r.ahead) +
-      "</td><td class=ctx title='busy slots / total slots at arrival'>" +
-        esc(r.busy || "") +
+      "</td><td class=ctx title='busy slots when this request arrived'>" +
+        (r.busy == null ? "" : r.busy) +
       "</td><td>" + (r.stream ? "yes" : "") +
-      "</td><td class=ctx title='prompt tokens'>" + num(r.usage && r.usage.p) +
-      "</td><td class=ctx title='completion tokens'>" + num(r.usage && r.usage.c) +
+      "</td><td class=ctx title='prompt tokens" +
+        exact(r.usage && r.usage.p) + "'>" + tok(r.usage && r.usage.p) +
+      "</td><td class=ctx title='completion tokens" +
+        exact(r.usage && r.usage.c) + "'>" + tok(r.usage && r.usage.c) +
       "</td><td class=ctx title='prompt tokens per second'>" + rpref +
       "</td><td class=ctx title='completion tokens per second'>" + rdec +
       "</td><td class=ctx title='prompt tokens served from KV cache'>" + ch +
@@ -400,7 +415,7 @@ def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                     "wait": h.get("wait"),
                     "work": h.get("seconds"),
                     "ahead": h.get("ahead"),
-                    "busy": h.get("busy", ""),
+                    "busy": h.get("busy"),
                     "stream": bool(h.get("stream")),
                     "usage": h.get("usage"),
                     "spd_pre": h.get("spd_pre"),
