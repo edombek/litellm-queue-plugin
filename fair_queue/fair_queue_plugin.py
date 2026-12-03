@@ -280,7 +280,9 @@ class FairQueueHandler(CustomLogger):
         """Append a finished request to the dashboard history (newest first)."""
         group, started, model, info = entry
         nbytes = info.get("bytes")
-        if ok and nbytes and usage and usage.get("p"):
+        # calibrate only on substantial prompts: chat-template overhead
+        # (~50-100 tokens) would skew the ratio on tiny requests
+        if ok and nbytes and nbytes >= 4096 and usage and usage.get("p"):
             # self-calibrate the bytes->tokens ratio from real usage (EWMA)
             ratio = usage["p"] / nbytes
             self._tokens_per_byte = max(
