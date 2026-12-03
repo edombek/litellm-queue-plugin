@@ -117,9 +117,9 @@ class FairQueueHandler(CustomLogger):
         # an identical retry reattaches to the parked position. 0 disables.
         park = _env_int("QUEUE_PARK_TTL", 120)
         self.park_ttl = float(park) if park > 0 else None
-        # chars -> tokens ratio for the Context column: starts at 1/4
-        # (English default), self-calibrates from real backend usage
-        self._tokens_per_char = 0.25
+        # bytes -> tokens ratio for the Context column: starts at ~0.28
+        # (1 token per ~3.5 UTF-8 bytes), self-calibrates from real usage
+        self._tokens_per_byte = 0.28
 
         # one FairScheduler per queued model_name, created lazily
         self.schedulers: dict[str, FairScheduler] = {}
@@ -218,37 +218,44 @@ class FairQueueHandler(CustomLogger):
         return f"call-{rid[:8]}"
 
     @staticmethod
-    def _prompt_chars(data: dict) -> int:
-        """Raw character volume of the prompt (messages, tools, system)."""
+    def _prompt_size(data: dict) -> int:
+        """Raw UTF-8 byte volume of the prompt (messages, tools, system).
+
+        Bytes, not chars: a byte is roughly language-neutral (Cyrillic
+        already costs 2 bytes, CJK 3), so one ratio fits mixed traffic -
+        chars would need ~2x different factors per language.
+        """
         total = 0
         msgs = data.get("messages")
         if isinstance(msgs, list):
             for m in msgs:
                 c = m.get("content") if isinstance(m, dict) else None
                 if isinstance(c, str):
-                    total += len(c)
+                    total += len(c.encode("utf-8", "replace"))
                 elif isinstance(c, list):  # multimodal parts
                     for part in c:
                         if isinstance(part, dict) and part.get("type") == "text":
-                            total += len(str(part.get("text", "")))
+                            total += len(
+                                str(part.get("text", "")).encode("utf-8", "replace"))
         tools = data.get("tools")
         if isinstance(tools, list):
-            total += len(str(tools))
+            total += len(str(tools).encode("utf-8", "replace"))
         for extra in ("system", "instructions"):
             v = data.get(extra)
             if isinstance(v, str):
-                total += len(v)
+                total += len(v.encode("utf-8", "replace"))
         return total
 
     def _context_estimate(self, data: dict) -> int:
-        """Approximate prompt size in tokens: chars x calibrated ratio.
+        """Approximate prompt size in tokens: bytes x calibrated ratio.
 
-        The chars/4 default fits English; Russian/code tokenizes denser.
-        Every successful response with backend usage feeds the true
-        tokens-per-char ratio (EWMA), so the estimate converges to what
-        the model's tokenizer actually produces.
+        ~0.25-0.3 tokens per UTF-8 byte for English/Russian/code alike
+        (vs 0.24-0.59 per char), refined online: every successful
+        response with backend usage feeds the true tokens-per-byte
+        ratio (EWMA), so the estimate converges to the model's own
+        tokenizer.
         """
-        return int(self._prompt_chars(data) * self._tokens_per_char)
+        return int(self._prompt_size(data) * self._tokens_per_byte)
 
     @staticmethod
     def _rid(request_data: Any) -> Optional[str]:
@@ -272,13 +279,13 @@ class FairQueueHandler(CustomLogger):
                 error: Optional[str] = None) -> None:
         """Append a finished request to the dashboard history (newest first)."""
         group, started, model, info = entry
-        chars = info.get("chars")
-        if ok and chars and usage and usage.get("p"):
-            # self-calibrate the chars->tokens ratio from real usage (EWMA)
-            ratio = usage["p"] / chars
-            self._tokens_per_char = max(
-                0.1, min(1.2,
-                         0.7 * self._tokens_per_char + 0.3 * ratio))
+        nbytes = info.get("bytes")
+        if ok and nbytes and usage and usage.get("p"):
+            # self-calibrate the bytes->tokens ratio from real usage (EWMA)
+            ratio = usage["p"] / nbytes
+            self._tokens_per_byte = max(
+                0.1, min(0.9,
+                         0.7 * self._tokens_per_byte + 0.3 * ratio))
         self.history.appendleft({
             "ts": time.time(),
             "model": model,
@@ -407,13 +414,13 @@ class FairQueueHandler(CustomLogger):
 
         sched = self._scheduler_for(model)
         snap = sched.snapshot()
-        chars = self._prompt_chars(data)
+        nbytes = self._prompt_size(data)
         info = {
             "user": self._user_of(user_api_key_dict) or "",
             "key": self._key_label(user_api_key_dict),
             "session": self._session_of(data, rid),
             "context": self._context_estimate(data),
-            "chars": chars,                 # raw size, feeds the calibration
+            "bytes": nbytes,                # raw size, feeds the calibration
             "stream": bool(data.get("stream")),
             # queue situation at arrival (for the history table)
             "ahead": snap["pending"],

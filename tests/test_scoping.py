@@ -154,13 +154,16 @@ def test_group_by_session(make_handler):
 
 
 def test_context_estimate(make_handler):
-    h = make_handler()
+    h = make_handler()  # baseline 0.28 tokens per UTF-8 byte
     data = {"messages": [{"role": "user", "content": "x" * 400}]}
-    assert h._context_estimate(data) == 100
+    assert h._context_estimate(data) == 112
     parts = {"messages": [{"role": "user", "content":
                            [{"type": "text", "text": "y" * 80},
                             {"type": "image_url", "image_url": {}}]}]}
-    assert h._context_estimate(parts) == 20
+    assert h._context_estimate(parts) == 22
+    # cyrillic: 2 UTF-8 bytes per char -> same byte volume, same estimate
+    ru = {"messages": [{"role": "user", "content": "х" * 200}]}
+    assert h._context_estimate(ru) == 112
     assert h._context_estimate({}) == 0
 
 

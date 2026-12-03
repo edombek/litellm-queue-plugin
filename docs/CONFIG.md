@@ -77,7 +77,8 @@ The dashboard listens on `0.0.0.0:<port>` with no authentication (view-only:
 model, user, sign-in label, session id (SHA-256 hash), state, times).
 The live table's `#` column is the predicted start order; the column
 matching `QUEUE_GROUP_BY` is highlighted; `Context` is the approximate
-prompt size in tokens (chars/4 heuristic). A second table lists the last
+prompt size in tokens (byte-based, self-calibrated from backend usage).
+A second table lists the last
 `QUEUE_HISTORY_LIMIT` completed requests: absolute time, wait time, work
 time, queue situation at arrival (waiters ahead / busy slots), stream
 flag, backend token usage, result (done / error with message).

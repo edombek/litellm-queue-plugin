@@ -72,7 +72,7 @@ _PAGE = """<!doctype html>
   <thead><tr><th title="predicted order in which waiting requests will start">#</th>
              <th>Model</th><th id="th-user" title="queue identity (see highlighted column)">User</th>
              <th id="th-key">Key</th><th id="th-session">Session (hash)</th>
-             <th title="approximate prompt size in tokens (chars/4)">Context</th>
+             <th title="approximate prompt size in tokens (byte-based, auto-calibrated)">Context</th>
              <th>State</th><th title="running: time in work; waiting: time in queue">Time</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
@@ -88,7 +88,7 @@ message)</div>
   <thead><tr><th title="finish time (browser clock)">Time</th>
              <th>Model</th><th id="h-user">User</th>
              <th id="h-key">Key</th><th id="h-session">Session (hash)</th>
-             <th title="approximate prompt size in tokens (chars/4)">Context</th>
+             <th title="approximate prompt size in tokens (byte-based, auto-calibrated)">Context</th>
              <th title="seconds waiting for a slot">Wait</th>
              <th title="seconds holding the slot">Work</th>
              <th title="queue situation when the request arrived: N requests ahead / X of Y slots busy">Queue at arrival</th>
@@ -103,7 +103,7 @@ message)</div>
 fair rotation by last success). The # column is the predicted order in
 which waiting requests will start. The highlighted column is the queue
 identity (QUEUE_GROUP_BY). Context is the approximate prompt size in
-tokens (chars/4). Session ids are shown as SHA-256 hashes.</footer>
+tokens (byte-based, auto-calibrated). Session ids are shown as SHA-256 hashes.</footer>
 <script>
 function fmt(s) {
   s = Math.round(s || 0);
