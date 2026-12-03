@@ -173,7 +173,7 @@ def test_history_records_finished_requests(make_handler):
     assert (e["model"], e["user"], e["session"], e["ok"]) == (
         "model-a", "vasya", "s1", False)
     assert (e["ahead"], e["busy"], e["stream"], e["usage"]) == (
-        2, "2/2", True, {"p": 10, "c": 5})
+        2, "2/2", True, None)          # an error row reports no token counts
     assert e["err"] == "timeout" and e["wait"] == 1.5
     assert e["seconds"] >= 0
 
@@ -245,6 +245,25 @@ def test_csv_log_waits_for_backend_join(make_handler, tmp_path):
     assert rows[1][rows[0].index("vram_hit")] == "0.93"
     assert rows[1][rows[0].index("pcie_share")] == "0.01"
     assert h._csv_pending == deque()
+
+
+def test_error_rows_carry_no_work_numbers(make_handler):
+    """A failed/aborted request must not pretend the model did measured
+    work: no token counts, no speeds, no VRAM hit in its history row."""
+    h = make_handler()
+    h._scheduler_for("model-a")
+    h._acquired["r9"] = ("g", time.monotonic(), "model-a", {"user": "g"})
+    h._release({"metadata": {"fair_queue_rid": "r9"}}, None, ok=False,
+               usage={"p": 900, "c": 40, "cached": 10},
+               timings={"prompt_per_second": 30.0,
+                        "predicted_per_second": 12.0})
+    row = h.history[0]
+    assert row["ok"] is False and row["err"]
+    assert row["usage"] is None and row["spd_pre"] is None
+    assert row["spd_dec"] is None and row["match"] is None
+    assert row["hit"] is None
+    # the request is still visible: what it was, and that it failed
+    assert row["user"] == "g" and row["seconds"] >= 0
 
 
 def test_backend_timings_captured(make_handler):

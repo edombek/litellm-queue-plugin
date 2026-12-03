@@ -53,7 +53,12 @@ _PAGE = """<!doctype html>
            /* 17 columns must not fold into each other: a cell keeps its
               text on one line, the page scrolls sideways if it must */
            white-space: nowrap; }
-  th { color: #8b949e; font-weight: 500; vertical-align: top; }
+  th { color: #b6c2cf; font-weight: 500; vertical-align: top;
+       background: #1d2836; }
+  /* the header gets its own shade, apart from the row/column tints, and a
+     heavier line under it so the two levels read as one header */
+  thead tr.sub th { background: #17212e; }
+  thead tr:last-child th { border-bottom: 2px solid #33455c; }
   #hist thead tr.sub th { font-size: .72rem; color: #6e7681;
                           font-weight: 400; padding-top: 0;
                           vertical-align: top; }
@@ -85,7 +90,7 @@ _PAGE = """<!doctype html>
 <h1>LiteLLM request queue</h1>
 <div id="summary">connecting...</div>
 <table>
-  <thead><tr><th title="predicted start position inside that model's queue (each queued model numbers its own line); parked rows have no number, their place is held for a retry">#</th>
+  <thead><tr><th title="predicted start position inside that model's queue (each queued model numbers its own line); a parked row keeps its place, so its number applies once the retry reattaches">#</th>
              <th>Model</th><th id="th-user" title="queue identity (see highlighted column)">User</th>
              <th id="th-key">Key</th><th id="th-session">Session (hash)</th>
              <th>State</th><th title="running: time in work; waiting: time in queue">Time</th></tr></thead>
@@ -129,10 +134,10 @@ slower) &middot; Result: done or error (hover for message)</div>
 (one queue per queued model; capacity-limited slots, per-group FIFO,
 fair rotation by last success). Rows are ordered: running first, then
 waiting, then parked. The # column is the predicted start position inside
-that model's queue, so two models can both show a #1. A parked row has no
-#: its client dropped, the place in line is held for a retry until
-QUEUE_PARK_TTL expires, and it gets its number back when the retry
-attaches. The highlighted column is the queue identity (QUEUE_GROUP_BY).
+that model's queue, so two models can both show a #1. A parked row (its
+client dropped) keeps its place in line and shows its number too: it
+becomes a real waiting request the moment the retry reattaches, and
+disappears when QUEUE_PARK_TTL expires. The highlighted column is the queue identity (QUEUE_GROUP_BY).
 Session ids are shown as SHA-256 hashes.</footer>
 <script>
 function fmt(s) {
@@ -156,10 +161,10 @@ function render(d) {
       m.model + ": " + m.inflight + "/" + m.capacity +
       " busy, waiting " + m.pending).join(" - ") +
     "  |  queue by: " + mode;
+  // the queue identity is highlighted in the live table only: the history
+  // is a log of finished requests, its columns are not queue positions
   for (const col of ["user", "key", "session"]) {
     document.getElementById("th-" + col).className =
-      col === mode ? "hl" : "";
-    document.getElementById("h-" + col).className =
       col === mode ? "hl" : "";
   }
   const esc = (x) => String(x ?? "").replace(/[&<>"]/g,
@@ -184,9 +189,9 @@ function render(d) {
       (100 * r.hit).toFixed(1) + "%" +
       (r.pcie > 0 ? " +" + (100 * r.pcie).toFixed(1) + "% pci" : "");
     return "<tr><td class=pos>" + fmtTime(r.ts) + "</td><td>" + esc(r.model) +
-      "</td><td" + hlCls("user") + ">" + esc(r.user) +
-      "</td><td" + hlCls("key") + ">" + esc(r.key) +
-      "</td><td" + hlCls("session") + ">" + esc(r.session) +
+      "</td><td>" + esc(r.user) +
+      "</td><td>" + esc(r.key) +
+      "</td><td>" + esc(r.session) +
       "</td><td class=ctx>" + fmt(r.wait) +
       "</td><td class=ctx>" + fmt(r.work) +
       "</td><td class=ctx title='requests already waiting at arrival'>" +
@@ -224,7 +229,7 @@ connect();
 """
 
 
-def _predict(snap: dict) -> list[tuple[str, int]]:
+def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
     """Predict the real start order of the waiting requests.
 
     The queue is a list of USERS and the dispatcher skips a user that is
@@ -237,7 +242,9 @@ def _predict(snap: dict) -> list[tuple[str, int]]:
     to the tail (fair rotation) and frees the slot.
 
     Returns [(user, index-in-that-user's-waiting_detail), ...] in the
-    predicted start order.
+    predicted start order.  include_parked also lines up parked positions:
+    they hold their place in line, so the # column shows where they stand
+    even while they wait for their retry.
     """
     users = {u["user"]: u for u in snap["users"]}
     order = [u["user"] for u in snap["users"]]
@@ -262,8 +269,10 @@ def _predict(snap: dict) -> list[tuple[str, int]]:
             for n in order:
                 if running[n]:
                     continue
-                # parked positions cannot start until reattached/expired
-                idx = next((i for i in waiters[n] if not parked[n][i]), None)
+                # parked positions cannot start until reattached/expired,
+                # but they do keep their place in line
+                idx = next((i for i in waiters[n]
+                            if include_parked or not parked[n][i]), None)
                 if idx is not None:
                     pick, wi = n, idx
                     break
@@ -308,8 +317,11 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
                 "seconds": u["running"]["elapsed"],
             })
     users = {u["user"]: u for u in snap["users"]}
-    for pos, (user, wi) in enumerate(_predict(snap), start=1):
+    listed = set()
+    for pos, (user, wi) in enumerate(_predict(snap, include_parked=True),
+                                     start=1):
         w = users[user]["waiting_detail"][wi]
+        listed.add((user, wi))
         info = w["info"] or {}
         rows.append({
             "pos": pos,
@@ -317,15 +329,14 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
             "user": info.get("user") or user,
             "key": info.get("key", ""),
             "session": _hash_session(info.get("session", "")),
-            "state": "waiting",
+            "state": "parked" if w.get("parked") else "waiting",
             "seconds": w["waited"],
         })
-    # parked positions: the client dropped, the place in line is kept until
-    # a retry reattaches or QUEUE_PARK_TTL expires.  They cannot start on
-    # their own, so no predicted # is given - listed last, marked parked.
+    # anything the simulator could not place (should not happen): no #,
+    # bottom of the table
     for u in snap["users"]:
-        for w in u["waiting_detail"]:
-            if not w.get("parked"):
+        for wi, w in enumerate(u["waiting_detail"]):
+            if (u["user"], wi) in listed:
                 continue
             info = w["info"] or {}
             rows.append({
@@ -334,7 +345,7 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
                 "user": info.get("user") or u["user"],
                 "key": info.get("key", ""),
                 "session": _hash_session(info.get("session", "")),
-                "state": "parked",
+                "state": "parked" if w.get("parked") else "waiting",
                 "seconds": w["waited"],
             })
     return rows

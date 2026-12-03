@@ -132,13 +132,14 @@ simulator matches the dispatcher), then parked positions at the bottom:
 
 | Column | Meaning |
 |---|---|
-| `#` | predicted start position inside that model's queue (two models can each show a `#1`); running and parked rows have none |
+| `#` | predicted start position inside that model's queue (two models can each show a `#1`); running rows have none, a parked row keeps the number of the place it holds |
 | `Model` | queue this request belongs to |
-| `User` / `Key` / `Session` | who the request is from; the column matching `QUEUE_GROUP_BY` is highlighted (session ids as SHA-256 hash) |
-| `State` | `running` (holds a slot) / `waiting` / `parked` (client dropped, the place is held for a retry until `QUEUE_PARK_TTL` expires) |
+| `User` / `Key` / `Session` | who the request is from; in this table only, the column matching `QUEUE_GROUP_BY` is highlighted (session ids as SHA-256 hash) |
+| `State` | `running` (holds a slot) / `waiting` / `parked` (client dropped; the numbered place is held for a retry until `QUEUE_PARK_TTL` expires) |
 | `Time` | running: time in work; waiting: time in queue |
 
-**History table** — the last `QUEUE_HISTORY_LIMIT` completed requests:
+**History table** — the last `QUEUE_HISTORY_LIMIT` completed requests. It is
+a log, so nothing is highlighted there: its columns are not queue positions:
 
 | Column | Meaning |
 |---|---|
@@ -151,7 +152,7 @@ simulator matches the dispatcher), then parked positions at the bottom:
 | `Speed, t/s`: `prefill` / `decode` | tokens per second measured by the backend: how fast it read the prompt (prefill) and how fast it wrote the answer (decode); empty for backends that don't report it (Strata `timings`) |
 | `Cache` | % of the prompt the backend served from its KV cache (context reuse; low % = full re-prefill, slower) |
 | `VRAM hit` | % of the model's expert lookups the backend answered straight from graphics memory (`+N% pci` = the rest read over the bus, slower); needs `QUEUE_BACKEND_STATS_URL` |
-| `Result` | `done` or the error message (hover for the full text) |
+| `Result` | `done` or the error message (hover for the full text). A row that ended with an error or an abort carries no token counts, speeds or hit rate: the numbers of a half-finished run would be meaningless |
 
 No prompts, no request text, no controls.
 
@@ -167,7 +168,9 @@ have been joined (within ~45 s), so `vram_hit` is filled there too.
 
 Columns: `time` (UTC) / `ts` (epoch), then model, group, user, key, session, stream, wait_s,
 work_s, ahead, busy, prompt_tokens, completion_tokens, cached_tokens,
-prefill_tok_s, decode_tok_s, vram_hit, pcie_share, ok, error`.  Token counts
+prefill_tok_s, decode_tok_s, vram_hit, pcie_share, ok, error`.  A row that
+ended with an error or an abort leaves the work columns empty on purpose.
+Token counts
 are full integers (no rounding, no `K`), `session` is a SHA-256 hash — the
 client's real id never reaches the file.  Rotation is yours (logrotate or a
 cron trim); the plugin only ever appends.

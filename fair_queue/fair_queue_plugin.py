@@ -263,6 +263,11 @@ class FairQueueHandler(CustomLogger):
                 timings: Optional[dict] = None) -> None:
         """Append a finished request to the dashboard history (newest first)."""
         group, started, model, info = entry
+        if not ok:
+            # a failed or aborted request has no trustworthy model-work
+            # numbers: the backend either never reported them or reported a
+            # partial run, so the row stays a plain error record
+            usage = timings = None
         self._history_add({
             "ts": time.time(),
             "model": model,

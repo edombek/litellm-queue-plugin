@@ -126,13 +126,14 @@ async def test_row_order_running_then_numbered_then_parked():
     assert [(r["user"], r["state"]) for r in rows] == [
         ("alice", "running"), ("frank", "running"),
         ("gina", "waiting"), ("erin", "parked")]
-    assert [r["pos"] for r in rows] == [None, None, 1, None]
+    # every place in line is numbered, the parked one included
+    assert [r["pos"] for r in rows] == [None, None, 1, 2]
 
 
 @pytest.mark.asyncio
-async def test_parked_position_is_listed_without_a_number():
-    """A waiter whose client dropped keeps its place: it must show up in the
-    table (state parked, no predicted #) - it cannot start on its own."""
+async def test_parked_position_keeps_its_number():
+    """A waiter whose client dropped keeps its place in line: it shows up as
+    parked AND with the number of the position it is holding."""
     sched = FairScheduler(capacity=1, park_ttl=60)
     hold = asyncio.create_task(sched.acquire("alice", {"user": "alice"}))
     await asyncio.sleep(0.05)
@@ -153,7 +154,7 @@ async def test_parked_position_is_listed_without_a_number():
 
     parked = [r for r in rows if r["state"] == "parked"]
     assert [r["user"] for r in parked] == ["bob"]
-    assert parked[0]["pos"] is None
+    assert parked[0]["pos"] == 1          # the place it is holding, numbered
     assert parked[0]["session"] == _hash("chat-9")
 
 
