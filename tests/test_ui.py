@@ -160,16 +160,19 @@ async def test_parked_position_keeps_its_number():
 
 
 def test_token_counts_are_short_on_screen_exact_in_the_api():
-    """The page shortens big token counts (73,631 -> 74K) so the table stays
-    narrow; the JSON payload keeps exact integers and the exact count stays
-    available as the cell's tooltip."""
+    """On screen prompt/answer counts are 74K-style above 10000 and plain
+    exact digits below; the JSON payload always carries exact integers and the
+    cell tooltip repeats them."""
     assert "function fmtTok(" in _PAGE
+    # >= 10000 -> whole thousands, no fraction; < 10000 -> exact, and no
+    # thousands separators (a comma in a table reads as a column break)
     assert 'if (n >= 1e4) return Math.round(n / 1e3) + "K";' in _PAGE
+    assert "return String(n);" in _PAGE
+    assert "toLocaleString" not in _PAGE.split("fmtTok")[1].split("}")[0]
     # token cells use the short form, and their tooltip carries the exact one
     assert "tok(r.usage && r.usage.p)" in _PAGE
+    assert "tok(r.usage && r.usage.c)" in _PAGE
     assert 'exact(r.usage && r.usage.p)' in _PAGE
-    assert "fmtNum" in _PAGE          # fmtNum survives: it writes the tooltip
-    assert "num(r.usage" not in _PAGE
 
 
 @pytest.mark.asyncio

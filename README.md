@@ -148,7 +148,7 @@ a log, so nothing is highlighted there: its columns are not queue positions:
 | `Work` | seconds holding the slot (stream: until the last chunk) |
 | `Queue at arrival`: `ahead` / `busy` | the queue as this request found it: how many requests were already waiting (`ahead`) and how many slots were busy then (`busy`, a plain count like `2`) |
 | `Strm` | streaming request (`stream: true`) |
-| `Tokens`: `prompt` / `answer` | tokens counted by the backend: the size of the prompt and the length of the answer. On screen big counts are shortened (`74K`, `1.2M`) to keep the table narrow - hover the cell for the exact number, and the CSV log always keeps full integers |
+| `Tokens`: `prompt` / `answer` | tokens counted by the backend: the size of the prompt and the length of the answer. On screen: below 10 000 the exact digits, no separators (`6420`); from 10 000 up whole thousands (`74K`, no fraction) - hover the cell for the exact count. The CSV log always keeps full integers |
 | `Speed, t/s`: `prefill` / `decode` | tokens per second measured by the backend: how fast it read the prompt (prefill) and how fast it wrote the answer (decode); empty for backends that don't report it (Strata `timings`) |
 | `Cache` | % of the prompt the backend served from its KV cache (context reuse; low % = full re-prefill, slower) |
 | `VRAM hit` | % of the model's expert lookups the backend answered straight from graphics memory (`+N% pci` = the rest read over the bus, slower); needs `QUEUE_BACKEND_STATS_URL` |

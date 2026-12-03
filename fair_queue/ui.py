@@ -157,19 +157,15 @@ function fmtTime(ts) {
     .toLocaleTimeString([], {hour: "2-digit", minute: "2-digit",
                              second: "2-digit"});
 }
-function fmtNum(n) {
-  if (n == null) return "";
-  return n.toLocaleString("en-US");   // full digits
-}
 function fmtTok(n) {
-  // token counts are what makes this table wide, so on screen they are short
-  // (73,631 -> 74K, 1,240,000 -> 1.2M); under 10K the number is already short
-  // enough to keep exact.  The exact count is in the cell tooltip, and the
-  // CSV log always stores full integers: shortening happens on screen only.
+  // Token counts are what makes this table wide, so on screen: 10000 and
+  // above become whole thousands (73631 -> 74K), below 10000 they stay exact
+  // and bare - no thousands separators, a comma next to a number in a table
+  // is always read as a column break.  The exact count is the cell's tooltip,
+  // and the CSV log always keeps full integers: this is a display rule only.
   if (n == null) return "";
-  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
   if (n >= 1e4) return Math.round(n / 1e3) + "K";
-  return n.toLocaleString("en-US");
+  return String(n);
 }
 function render(d) {
   const mode = d.group_by || "user";
@@ -199,7 +195,7 @@ function render(d) {
   document.getElementById("hrows").innerHTML = (d.history || []).map((r) => {
     const tok = (v) => (v == null ? "" : fmtTok(v));
     // hovering the shortened number reveals the exact count
-    const exact = (v) => (v == null ? "" : ": " + fmtNum(v));
+    const exact = (v) => (v == null ? "" : ": " + v);
     const ch = (r.usage && r.usage.cached != null && r.usage.p) ?
       Math.round(100 * r.usage.cached / r.usage.p) + "%" : "";
     const rpref = r.spd_pre == null ? "" : Math.round(r.spd_pre);
