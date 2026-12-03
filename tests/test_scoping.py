@@ -26,7 +26,7 @@ def make_handler(monkeypatch):
     yield _make
     # restore the canonical module state after reloads
     for k in ("QUEUE_MODELS", "QUEUE_SKIP_MODELS", "QUEUE_MODEL_CAPACITY",
-              "QUEUE_GROUP_BY", "QUEUE_HISTORY_LIMIT"):
+              "QUEUE_GROUP_BY", "QUEUE_HISTORY_LIMIT", "QUEUE_PARK_TTL"):
         monkeypatch.delenv(k, raising=False)
     mod = importlib.import_module("fair_queue.fair_queue_plugin")
     importlib.reload(mod)
@@ -185,3 +185,26 @@ def test_history_records_finished_requests(make_handler):
         2, "2/2", True, {"p": 10, "c": 5})
     assert e["err"] == "timeout" and e["wait"] == 1.5
     assert e["seconds"] >= 0
+
+
+def test_backend_timings_captured(make_handler):
+    """Strata-style 'timings' (also kept by LiteLLM in model_extra) and
+    cached_tokens flow into the history row."""
+    h = make_handler()
+
+    class Resp:
+        usage = {"prompt_tokens": 100, "completion_tokens": 10,
+                 "prompt_tokens_details": {"cached_tokens": 80}}
+        model_extra = {"timings": {"prompt_per_second": 42.1,
+                                   "predicted_per_second": 16.3,
+                                   "cache_n": 80}}
+
+    r = Resp()
+    assert h._usage_of(r) == {"p": 100, "c": 10, "cached": 80}
+    assert h._timings_of(r)["prompt_per_second"] == 42.1
+
+    h._record(("g", time.monotonic(), "model-a", {"user": "g"}), True,
+              usage=h._usage_of(r), timings=h._timings_of(r))
+    e = h.history[0]
+    assert e["spd_pre"] == 42.1 and e["spd_dec"] == 16.3
+    assert e["usage"]["cached"] == 80

@@ -82,8 +82,10 @@ waiting for a slot &middot; Work: time holding the slot &middot; Queue at
 arrival: how many requests were already waiting ("N ahead") and how many
 slots were busy ("X/Y busy") when this request entered the queue &middot;
 Strm: streaming request &middot; Tokens p/c: prompt/completion tokens
-reported by the backend &middot; Result: done or error (hover for
-message)</div>
+reported by the backend &middot; Speed p/d: prefill and decode speed in
+tokens/s measured by the backend &middot; Cache: share of the prompt the
+backend served from its KV cache &middot; Result: done or error (hover
+for message)</div>
 <table>
   <thead><tr><th title="finish time (browser clock)">Time</th>
              <th>Model</th><th id="h-user">User</th>
@@ -94,6 +96,8 @@ message)</div>
              <th title="queue situation when the request arrived: N requests ahead / X of Y slots busy">Queue at arrival</th>
              <th title="streaming request">Strm</th>
              <th title="prompt/completion tokens per backend usage report">Tokens p/c</th>
+             <th title="prefill/decode speed, tokens per second (backend-measured)">Speed p/d</th>
+             <th title="share of the prompt the backend took from its KV cache">Cache</th>
              <th title="done, or error with message on hover">Result</th></tr></thead>
   <tbody id="hrows"></tbody>
 </table>
@@ -143,11 +147,16 @@ function render(d) {
     "</td><td" + hlCls("key") + ">" + esc(r.key) +
     "</td><td" + hlCls("session") + ">" + esc(r.session) +
     "</td><td class=ctx>" + fmtCtx(r.context) +
-    "</td><td class=" + (r.state === "running" ? "run>running" : "wait>waiting") +
+    "</td><td class=" + (r.state === "running" ? "run>running"
+      : r.state === "parked" ? "wait>parked" : "wait>waiting") +
     "</td><td>" + fmt(r.seconds) + (r.state === "running" ? " in work" : " waiting") +
     "</td></tr>").join("");
   document.getElementById("hrows").innerHTML = (d.history || []).map((r) => {
     const tok = r.usage ? fmtCtx(r.usage.p) + "/" + fmtCtx(r.usage.c) : "";
+    const spd = (r.spd_pre != null && r.spd_dec != null) ?
+      Math.round(r.spd_pre) + "/" + Math.round(r.spd_dec) : "";
+    const ch = (r.usage && r.usage.cached != null && r.usage.p) ?
+      Math.round(100 * r.usage.cached / r.usage.p) + "%" : "";
     const ahead = r.ahead == null ? "" :
       r.ahead + " ahead, " + r.busy + " busy";
     return "<tr><td class=pos>" + fmtTime(r.ts) + "</td><td>" + esc(r.model) +
@@ -161,6 +170,8 @@ function render(d) {
         esc(ahead) +
       "</td><td>" + (r.stream ? "yes" : "") +
       "</td><td class=ctx>" + tok +
+      "</td><td class=ctx title='prefill/decode tokens per second'>" + spd +
+      "</td><td class=ctx title='prompt tokens served from KV cache'>" + ch +
       "</td><td class=" + (r.ok ? "run" : "err") +
         (r.ok ? "" : " title='" + esc(r.err || "") + "'") + ">" +
         (r.ok ? "done" : esc(String(r.err || "").slice(0, 30))) +
@@ -323,6 +334,8 @@ def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                     "busy": h.get("busy", ""),
                     "stream": bool(h.get("stream")),
                     "usage": h.get("usage"),
+                    "spd_pre": h.get("spd_pre"),
+                    "spd_dec": h.get("spd_dec"),
                     "ok": bool(h.get("ok")),
                     "err": h.get("err"),
                     "age": round(now - h.get("ts", now), 1),

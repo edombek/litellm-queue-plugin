@@ -276,7 +276,8 @@ class FairQueueHandler(CustomLogger):
 
     def _record(self, entry: tuple[str, float, str, dict], ok: bool,
                 usage: Optional[dict] = None,
-                error: Optional[str] = None) -> None:
+                error: Optional[str] = None,
+                timings: Optional[dict] = None) -> None:
         """Append a finished request to the dashboard history (newest first)."""
         group, started, model, info = entry
         nbytes = info.get("bytes")
@@ -300,7 +301,9 @@ class FairQueueHandler(CustomLogger):
             "ahead": info.get("ahead"),        # waiters ahead at arrival
             "busy": info.get("busy", ""),      # busy slots at arrival
             "stream": bool(info.get("stream")),
-            "usage": usage,                    # {"p": .., "c": ..} tokens
+            "usage": usage,                    # {"p","c","cached"} tokens
+            "spd_pre": (timings or {}).get("prompt_per_second"),
+            "spd_dec": (timings or {}).get("predicted_per_second"),
             "ok": bool(ok),
             "err": None if ok else (error or "error"),
         })
@@ -315,7 +318,24 @@ class FairQueueHandler(CustomLogger):
         p, c = get("prompt_tokens"), get("completion_tokens")
         if p is None and c is None:
             return None
-        return {"p": p, "c": c}
+        det = get("prompt_tokens_details")
+        cached = det.get("cached_tokens") if isinstance(det, dict) \
+            else getattr(det, "cached_tokens", None)
+        return {"p": p, "c": c, "cached": cached}
+
+    @staticmethod
+    def _timings_of(response: Any) -> Optional[dict]:
+        """Backend per-request timings (Strata/llama.cpp 'timings' field).
+
+        Present on non-stream responses and on the final stream chunk;
+        LiteLLM keeps the unknown field in model_extra.
+        """
+        t = getattr(response, "timings", None)
+        if t is None:
+            extra = getattr(response, "model_extra", None)
+            if isinstance(extra, dict):
+                t = extra.get("timings")
+        return t if isinstance(t, dict) else None
 
     @staticmethod
     def _fingerprint(data: dict) -> str:
@@ -337,8 +357,8 @@ class FairQueueHandler(CustomLogger):
         return h.hexdigest()[:16]
 
     def _release(self, request_data: Any, user_api_key_dict: Any, ok: bool,
-                 usage: Optional[dict] = None, error: Optional[str] = None
-                 ) -> None:
+                 usage: Optional[dict] = None, error: Optional[str] = None,
+                 timings: Optional[dict] = None) -> None:
         """Release exactly one acquire on the right model queue, by rid."""
         rid = self._rid(request_data)
         if rid is not None:
@@ -349,7 +369,7 @@ class FairQueueHandler(CustomLogger):
             sched = self.schedulers.get(model)
             if sched is not None:
                 sched.release(group, ok=ok)
-            self._record(entry, ok, usage=usage, error=error)
+            self._record(entry, ok, usage=usage, error=error, timings=timings)
             return
         # fallback (rid lost): release on whichever queue holds this group
         data = request_data if isinstance(request_data, dict) else {}
@@ -483,7 +503,8 @@ class FairQueueHandler(CustomLogger):
             # the streaming iterator hook releases the slot at stream end
             return
         self._release(data, user_api_key_dict, ok=True,
-                      usage=self._usage_of(response))
+                      usage=self._usage_of(response),
+                      timings=self._timings_of(response))
 
     async def async_post_call_failure_hook(
         self, request_data, original_exception, user_api_key_dict, traceback_str=None
@@ -501,18 +522,23 @@ class FairQueueHandler(CustomLogger):
     ) -> AsyncGenerator[Any, None]:
         completed = False
         usage = None
+        timings = None
         try:
             async for chunk in response:
                 u = self._usage_of(chunk)
                 if u:
                     usage = u
+                t = self._timings_of(chunk)
+                if t:
+                    timings = t
                 yield chunk
             completed = True
         finally:
             # full stream = success; client abort / mid-stream error = not
             self._release(request_data, user_api_key_dict, ok=completed,
                           usage=usage,
-                          error=None if completed else "aborted or stream error")
+                          error=None if completed else "aborted or stream error",
+                          timings=timings)
 
 
 proxy_handler_instance = FairQueueHandler()
