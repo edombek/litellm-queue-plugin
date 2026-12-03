@@ -47,7 +47,7 @@ _PAGE = """<!doctype html>
          background: #101418; color: #d8dee4; margin: 2rem; }
   h1 { font-size: 1.1rem; font-weight: 600; }
   #summary { color: #8b949e; margin-bottom: 1rem; }
-  table { border-collapse: collapse; width: 100%; max-width: 1000px; }
+  table { border-collapse: collapse; width: 100%; max-width: 1500px; }
   th, td { text-align: left; padding: .35rem .7rem;
            border-bottom: 1px solid #21262d; }
   th { color: #8b949e; font-weight: 500; vertical-align: top; }

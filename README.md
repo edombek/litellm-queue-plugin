@@ -121,6 +121,11 @@ bytes yet). `503` + `Retry-After: 1` means "queue full / waited too long".
 `http://<proxy>:QUEUE_UI_PORT/queue` — realtime (SSE, ~1 s refresh), no
 authentication, strictly view-only.
 
+![Dashboard preview](docs/dashboard-preview.png)
+
+*Rendered from the real page with synthetic data: the users, sessions and
+requests in this picture are made up.*
+
 **Live table** — current requests, running first, then waiters **in
 predicted start order** (the simulator matches the dispatcher):
 
