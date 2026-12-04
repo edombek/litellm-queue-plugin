@@ -1,5 +1,8 @@
 # Configuration reference
 
+[English](CONFIG.md) · [Русский](CONFIG.ru.md) ·
+[← README](../README.md)
+
 All plugin settings are environment variables of the LiteLLM proxy process
 (container), plus two required lines in the proxy `config.yaml`.
 
@@ -18,7 +21,7 @@ general_settings:
 | `litellm_settings.callbacks` | yes | the queue is completely inactive |
 | `general_settings.custom_auth` | for JWT sign-in | JWT sign-in disabled; the queue still works for `sk-*` identities |
 
-Related proxy settings the plugin depends on (not owned by the plugin):
+Related proxy settings the plugin depends on, but does not own:
 
 - **`--num_workers 1`** — queue state is per-process;
 - deployment **`max_parallel_requests`** — keep equal to that model's
@@ -67,6 +70,33 @@ Behavior:
   sessions) is delegated to stock LiteLLM auth;
 - a JWT without `sub` is rejected (falls through to stock auth -> 401).
 
+How a client signs in: mint the token with the same secret and send it as the
+bearer credential:
+
+```python
+import jwt, time
+token = jwt.encode({"sub": "user-42", "exp": int(time.time()) + 3600},
+                   JWT_SECRET, algorithm="HS256")
+# Authorization: Bearer <token>
+```
+
+`sk-*` keys need nothing here: stock LiteLLM auth authenticates them, and their
+identity in the queue is the key's `user_id`/alias.
+
+### Session id
+
+`"metadata": {"session_id": "..."}` in the request body. It is the queue
+identity when `QUEUE_GROUP_BY=session`, and the dashboard and the CSV log always
+show it as its SHA-256 hash. Without it the plugin substitutes a short proxy
+call id, so each call looks like its own session.
+
+### What the client notices
+
+While a request waits for a slot the client sees an ordinary unfinished
+response: no bytes yet, and no queue position in the response. A `503` with
+`Retry-After: 1` means the queue is full or the request waited longer than
+`QUEUE_WAIT_TIMEOUT`.
+
 ### Dashboard
 
 | Variable | Default | Meaning |
@@ -77,22 +107,16 @@ Behavior:
 | `QUEUE_BACKEND_STATS_INTERVAL` | `2` | seconds between polls of the endpoint |
 | `QUEUE_CSV_LOG` | - | path of a CSV file appended with one line per finished request; unlike the dashboard history it is not a window and is never held in memory. Mount a host folder for it; rotation is external |
 
-The dashboard listens on `0.0.0.0:<port>` with no authentication (view-only:
-model, user, sign-in label, session id (SHA-256 hash), state, times).
-The live table's `#` column is the predicted start order; the column
-matching `QUEUE_GROUP_BY` is highlighted; `Context` is the approximate
-prompt size in tokens (byte-based, self-calibrated from backend usage).
-A second table lists the last
-`QUEUE_HISTORY_LIMIT` completed requests: absolute time, wait time, work
-time, queue situation at arrival (waiters ahead / busy slots), stream
-flag, backend token usage, result (done / error with message).
-Bypassed models
-(`QUEUE_SKIP_MODELS`) never appear there.
+The dashboard listens on `0.0.0.0:<port>` with no authentication and is
+view-only. It shows the live queue (with the predicted start order in `#`) and
+the last `QUEUE_HISTORY_LIMIT` completed requests; models in
+`QUEUE_SKIP_MODELS` never appear there. Every column, the number formatting and
+the CSV log are described in [DASHBOARD.md](DASHBOARD.md).
 
 ## Worked example
 
-Two backends - one 2-slot llama box and one 4-slot GPU node; a hosted
-model must not be queued at all:
+Two backends - a 2-slot llama.cpp server and a 4-slot GPU node; a hosted model
+must not be queued at all:
 
 ```yaml
 # docker-compose environment of the litellm service

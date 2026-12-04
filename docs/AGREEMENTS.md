@@ -1,9 +1,12 @@
 # LiteLLM request queue — agreements
 
-Implementation: a plugin inside the LiteLLM proxy
-(`fair_queue/fair_queue_plugin.py`), scheduler — `fair_queue/scheduler.py`,
-dashboard — `fair_queue/ui.py`. Queue state lives in the memory of a single
-proxy process, so `--num_workers 1` is mandatory.
+[English](AGREEMENTS.md) · [Русский](AGREEMENTS.ru.md) ·
+[← README](../README.md)
+
+Implementation: the plugin lives inside the LiteLLM proxy
+(`fair_queue/fair_queue_plugin.py`); the scheduler is `fair_queue/scheduler.py`
+and the dashboard is `fair_queue/ui.py`. Queue state lives in the memory of a
+single proxy process, so `--num_workers 1` is mandatory.
 
 ## Parameters
 
@@ -35,26 +38,27 @@ proxy process, so `--num_workers 1` is mandatory.
    (`session_id` from request metadata; per-call id when absent).
 1. **Capacity = the model's slots.** Never more than N requests to that
    model's backend at once.
-2. **One user holds at most one in-flight request.** Hence strict FIFO inside
-   a user: their second request does not start until the first finishes.
-   Otherwise, with N>1 slots, per-user request order cannot be guaranteed.
-3. **The queue between users** is ordered by last SUCCESS time (oldest ->
-   closer to the head):
+2. **One group holds at most one in-flight request.** Hence strict FIFO inside
+   a group: its second request does not start until the first one finishes.
+   Without this rule, per-group request order could not be guaranteed as soon
+   as N>1.
+3. **The queue between groups** is ordered by the last SUCCESS time (the
+   oldest success sits closest to the head):
    - success (`✓`) — the user moves to the tail of the queue;
    - error (`✗`) — `last_success` is not updated, position unchanged;
    - client aborts a stream mid-body — the slot is released, not counted as
      a success.
 4. **Newcomers** (no success yet, "last_success = -inf") stand before all
    served users; among themselves **in first-request arrival order**.
-5. When a slot frees, the dispatcher takes the head of the queue among users
-   that have a waiting request and nothing in flight.
+5. When a slot frees, the dispatcher takes the head of the queue among the
+   groups that have a waiting request and nothing in flight.
 6. **A client disconnect does not throw the request to the tail, and a
    retry never queues twice.** The same request (body fingerprint: model
    + messages + tools) arriving again **takes over** the queued entry of
    its predecessor instead of queueing a second time:
-   - if the predecessor is still queued but its caller is a ghost of a
-     dead connection (the server did not notice the drop), the ghost is
-     cancelled and the retry continues from the same place;
+   - if the predecessor is still queued but its caller has already gone away
+     and the proxy has not noticed the drop yet, that ghost is cancelled and
+     the retry continues from the same place;
    - if the position was parked (caller cancelled while waiting; held
      for `QUEUE_PARK_TTL` seconds, default 120, `0` disables), the retry
      reattaches to it. Capacity is never idled for an absent client -
@@ -78,12 +82,13 @@ proxy process, so `--num_workers 1` is mandatory.
 
 ## Queue dashboard
 
-`http://<proxy>:QUEUE_UI_PORT/queue` — realtime page (SSE, ~1 s refresh):
-summary (slots/waiters) plus a table: queue position, user, sign-in label
-(`jwt` / `sk:alias`), session id (SHA-256 hash, the original id is never
-shown), state (running/waiting), elapsed time.
-**No authentication**, view-only: prompts and tokens are never shown. Data
-comes from `scheduler.snapshot()` in the same process.
+`http://<proxy>:QUEUE_UI_PORT/queue` — realtime page (SSE, ~1 s refresh) with
+the slots/waiters summary, the live queue and the history of finished requests.
+**No authentication**, view-only: prompts and request bodies are never shown,
+session ids appear as their SHA-256 hash. The data comes from
+`scheduler.snapshot()` in the same process, which is why the page reflects
+exactly what the dispatcher is doing. Column by column, plus the optional CSV
+log: [DASHBOARD.md](DASHBOARD.md).
 
 ## Sign-in errors
 
@@ -94,11 +99,11 @@ comes from `scheduler.snapshot()` in the same process.
 ## User identification
 
 - `Authorization: Bearer <JWT>` (HS256, claim `sub` = user id);
-- LiteLLM `sk-*` keys — stock proxy auth; in the queue such a user is
-  identified by the key's `user_id`/alias;
+- LiteLLM `sk-*` keys are checked by stock proxy auth; in the queue their
+  identity is the key's `user_id`/alias;
 - session id for the dashboard: `metadata.session_id` in the request body,
-  fallback — proxy call id; the dashboard shows only its SHA-256 hash
-  (first 8 chars).
+  otherwise the proxy call id; outward only its SHA-256 hash is shown - the
+  first 8 characters on the dashboard, the full hash in the CSV log.
 
 ## Consistency with other layers
 

@@ -1,15 +1,19 @@
 # Installation
 
+[English](INSTALLATION.md) · [Русский](INSTALLATION.ru.md) ·
+[← README](../README.md)
+
 Mandatory items for the plugin to work:
 
 1. **LiteLLM proxy >= 1.112** (uses `custom_auth`, post-call and streaming
    iterator hooks) **running with `--num_workers 1`** — queue state lives in
    process memory; N workers would multiply the slots N times.
-2. **The `fair_queue/` package on the proxy's import path** — e.g. mount it to
+2. **The `fair_queue/` package must be on the proxy's import path** — e.g. mount it to
    `/app/fair_queue` in the container, or copy it in. There is nothing to
    build; the only external dependency is `pyjwt`, and `fastapi`/`uvicorn`
    already come with `litellm[proxy]` (standalone: `pip install pyjwt`).
-3. **Both `config.yaml` entries wired up**:
+3. **Both `config.yaml` entries wired up** — the callback is required,
+   `custom_auth` is needed for JWT sign-in:
 
    ```yaml
    litellm_settings:
@@ -30,8 +34,8 @@ Mandatory items for the plugin to work:
    tokens must be signed with this exact secret, otherwise they fall through
    to stock auth and get rejected.
 
-Optional: expose `QUEUE_UI_PORT` for the read-only dashboard
-(no authentication, view-only).
+Optional: expose `QUEUE_UI_PORT` for the read-only dashboard (no authentication,
+view-only).
 
 Optional: `QUEUE_CSV_LOG=/data/queue_logs/queue-history.csv` appends every
 finished request to a file.  Mount a host folder for it and make it writable
@@ -86,5 +90,38 @@ Notes:
 - the same applies to local/venv runs: `pip install "litellm[proxy]"` already
   provides everything the plugin needs.
 
-Environment variables, JWT examples and queue rules: see the
-[README](../README.md) and [AGREEMENTS.md](AGREEMENTS.md).
+## Checking the installation
+
+After the proxy restarts, three cheap checks cover the wiring:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4001/queue  # 200: page is up
+curl -s http://127.0.0.1:4001/queue/stats   # queued models, their slots
+# then send one chat request: it appears on the page as running, then in History
+```
+
+If the dashboard answers `404`, the callback line in `config.yaml` is missing;
+if the model never appears in `/queue/stats`, it is not queued
+(`QUEUE_MODELS` / `QUEUE_SKIP_MODELS`).
+
+## Running the tests
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install "litellm[proxy]" pyjwt pytest pytest-asyncio httpx
+
+cd litellm-queue-plugin
+PYTHONPATH=. python -m pytest -q          # scheduler + dashboard, no network
+PYTHONPATH=. python -m pytest -m e2e -q   # live proxy + mock backend (~20 s)
+```
+
+The E2E run starts a real proxy with a mock backend and asserts: `401` on
+forged JWTs, concurrency never above capacity, newcomers rotating between
+active users, streams holding their slot to the end, backend errors not leaking
+slots, and the dashboard reporting live state.
+
+## See also
+
+- every variable and its default: [CONFIG.md](CONFIG.md)
+- the queue spec (rules, slot release, parking): [AGREEMENTS.md](AGREEMENTS.md)
+- the dashboard and the CSV log: [DASHBOARD.md](DASHBOARD.md)
