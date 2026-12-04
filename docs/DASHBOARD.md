@@ -79,8 +79,11 @@ The OpenAI API carries no VRAM/cache counters, so with
 `QUEUE_BACKEND_STATS_TOKEN` and `QUEUE_BACKEND_STATS_INTERVAL`) the plugin
 polls the backend and joins its per-request numbers to the finished ones: equal
 prompt and completion token counts, nearest finish time within 30 seconds, each
-backend record used once. Without it the `VRAM hit` column stays empty - the
-rest of the page is unaffected.
+backend record used once. The join runs on the poll's own tick, so the numbers
+arrive a couple of seconds after the answer - dashboard open or not. A cell
+stays empty when the request failed (its token counts are not recorded), when
+the backend no longer reports that request, or when `QUEUE_BACKEND_STATS_URL` is
+not set; the rest of the page is unaffected.
 
 ## Privacy
 
@@ -103,8 +106,9 @@ with its own `open(path, "a")`. Consequences worth knowing:
   and the header line is written only when the file is missing or empty;
 - with `QUEUE_BACKEND_STATS_URL` set, a line waits in a short in-memory buffer
   until the backend numbers arrive (or 45 seconds pass), so `vram_hit` is
-  filled in the file too; a container that dies inside that window loses those
-  few lines, not the file;
+  filled in the file too; the stats poll drives that buffer, not an open
+  dashboard page. A container that dies inside the window loses those few
+  lines, not the file;
 - file size growth is yours to manage (logrotate or a cron trim) - the plugin
   only ever appends;
 - the folder must be writable by the **container's** user (the official image

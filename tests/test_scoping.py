@@ -277,6 +277,40 @@ def test_csv_log_waits_for_backend_join(make_handler, tmp_path):
     assert h._csv_pending == deque()
 
 
+def test_csv_join_does_not_need_an_open_dashboard(make_handler, tmp_path):
+    """The stats poller joins on its own tick: nobody has to have the
+    dashboard open for the CSV to carry the backend's VRAM hit number."""
+    import csv
+    path = tmp_path / "q.csv"
+    h = make_handler(QUEUE_CSV_LOG=str(path),
+                     QUEUE_BACKEND_STATS_URL="http://backend.invalid/metrics")
+    h._record(("g", time.monotonic(), "m", {"user": "g"}), True,
+              usage={"p": 700, "c": 30, "cached": 0})
+    assert path.exists() is False                  # still pending the join
+    h._backend["x"] = {"end": time.time(), "p": 700, "c": 30,
+                       "hit": 0.91, "pcie": 0.02}
+    h._csv_flush()                                 # the poller's tick
+    with open(path, newline="") as fh:
+        rows = list(csv.reader(fh))
+    assert rows[1][rows[0].index("vram_hit")] == "0.91"
+    assert rows[1][rows[0].index("pcie_share")] == "0.02"
+    assert h._csv_pending == deque()
+
+
+def test_old_rows_stop_rescanning(make_handler):
+    """A row the backend no longer reports is left alone instead of being
+    matched late: numbers arrive within seconds or not at all."""
+    h = make_handler()
+    h._record(("g", time.monotonic(), "m", {"user": "g"}), True,
+              usage={"p": 100, "c": 10, "cached": 0})
+    h.history[0]["ts"] = time.time() - 400         # long finished
+    h._backend["r"] = {"end": time.time(), "p": 100, "c": 10,
+                       "hit": 0.5, "pcie": 0.0}
+    h._attach_backend_stats()
+    assert h.history[0]["hit"] is None
+    assert h._backend["r"].get("taken") is None    # sample still free
+
+
 def test_error_rows_carry_no_work_numbers(make_handler):
     """A failed/aborted request must not pretend the model did measured
     work: no token counts, no speeds, no VRAM hit in its history row."""

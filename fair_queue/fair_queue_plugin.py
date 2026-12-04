@@ -78,6 +78,11 @@ RID_KEY = "fair_queue_rid"
 # how long a registry entry may live if no post-hook ever fired (seconds)
 _REGISTRY_TTL = float(os.getenv("QUEUE_REGISTRY_TTL", "1900"))
 
+# past this age a finished request can no longer be matched to a backend
+# sample (the backend stops reporting it, and the poll picks it up within
+# seconds), so the join stops looking - keeps the every-tick scan cheap
+_JOIN_GRACE_S = 120.0
+
 
 def _env_int(name: str, default: int) -> int:
     try:
@@ -446,26 +451,29 @@ class FairQueueHandler(CustomLogger):
     def _attach_backend_stats(self) -> None:
         """Join history rows to backend numbers: same prompt/completion token
         counts and a finish time within half a minute (nearest row wins, each
-        backend row is used once)."""
+        backend row is used once).  Runs on every stats poll, so the numbers do
+        not depend on anyone having the dashboard open."""
         if not self._backend:
             return
-        for h in self.history:
+        now = time.time()
+        for h in self.history:            # newest first
             m = h.get("match")
-            if not m or h.get("hit") is not None:
-                continue
-            best = None
-            for rid, b in self._backend.items():
-                if b.get("taken") or b.get("hit") is None:
-                    continue
-                if b.get("p") != m["p"] or b.get("c") != m["c"]:
-                    continue
-                delta = abs(b["end"] - h["ts"])
-                if delta <= 30 and (best is None or delta < best[1]):
-                    best = (rid, delta)
-            if best is not None:
-                b = self._backend[best[0]]
-                b["taken"] = True
-                h["hit"], h["pcie"] = b["hit"], b["pcie"]
+            if m and h.get("hit") is None:
+                if now - h["ts"] > _JOIN_GRACE_S:
+                    break                 # the backend dropped it already
+                best = None
+                for rid, b in self._backend.items():
+                    if b.get("taken") or b.get("hit") is None:
+                        continue
+                    if b.get("p") != m["p"] or b.get("c") != m["c"]:
+                        continue
+                    delta = abs(b["end"] - h["ts"])
+                    if delta <= 30 and (best is None or delta < best[1]):
+                        best = (rid, delta)
+                if best is not None:
+                    b = self._backend[best[0]]
+                    b["taken"] = True
+                    h["hit"], h["pcie"] = b["hit"], b["pcie"]
 
     def _history_snapshot(self) -> list[dict]:
         self._attach_backend_stats()
@@ -494,9 +502,12 @@ class FairQueueHandler(CustomLogger):
 
     def _csv_flush(self) -> None:
         """Write the rows whose backend numbers have arrived; rows older than
-        the join window are written as they are (the join found nothing)."""
+        the join window are written as they are (the join found nothing).  The
+        stats poller calls this on every tick, so the CSV picks the numbers up
+        whether or not anyone is watching the dashboard."""
         if not self.csv_path or not self._csv_pending:
             return
+        self._attach_backend_stats()
         now = time.time()
         for entry in [e for e in self._csv_pending
                       if e.get("hit") is not None or now - e["ts"] > 45]:

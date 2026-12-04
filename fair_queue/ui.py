@@ -124,7 +124,7 @@ slower) &middot; Result: done or error (hover for message)</div>
              <th colspan=2 class=hb title="tokens counted by the backend: the prompt and the answer">Tokens</th>
              <th colspan=2 class=ha title="tokens per second measured by the backend: reading the prompt (prefill) and writing the answer (decode)">Speed, t/s</th>
              <th rowspan=2 class="hb rs" title="share of the prompt the backend took from its KV cache">Cache</th>
-             <th rowspan=2 class="ha rs vram" title="share of the model's expert lookups the backend served straight from VRAM; +N% pci = the rest read over the bus instead (backend-reported, empty without QUEUE_BACKEND_STATS_URL)">VRAM hit</th>
+             <th rowspan=2 class="ha rs vram" title="share of the model's expert lookups the backend served straight from VRAM; +N% pci = the rest read over the bus instead. Backend-reported; empty when the request failed, when the backend no longer reports it, or without QUEUE_BACKEND_STATS_URL">VRAM hit</th>
              <th rowspan=2 class="hb rs" title="done, or error with message on hover">Result</th></tr>
         <tr class=sub><th class=sb title="requests already waiting when this one arrived">ahead</th>
             <th class=sa title="how many slots were busy when this request arrived">busy</th>
