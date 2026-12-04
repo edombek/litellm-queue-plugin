@@ -49,7 +49,7 @@ nothing is highlighted in it: its columns are not queue positions.
 | `Time` | when the request finished (browser clock) |
 | `Wait` | seconds waiting for a slot (`0` = got one immediately) |
 | `Work` | seconds holding the slot (stream: until the last chunk was delivered) |
-| `Queue at arrival`: `ahead` / `busy` | the queue as this request found it: `ahead` = requests already waiting, `busy` = busy slots, a plain count like `2` |
+| `Queue at arrival`: `ahead` | the queue as this request found it: how many requests were already waiting when it entered the queue |
 | `Strm` | streaming request (`stream: true`) |
 | `Tokens`: `prompt` / `answer` | prompt size and answer length as counted by the backend |
 | `Speed, t/s`: `prefill` / `decode` | how fast the backend read the prompt and wrote the answer; empty for backends that do not report timings (Strata `timings` does) |
@@ -64,8 +64,9 @@ nothing is highlighted in it: its columns are not queue positions.
   column break); from 10 000 up, whole thousands (`73631 -> 74K`, `176555 ->
   177K`). Hover the cell for the exact count. This rule is screen-only: the
   JSON endpoint and the CSV log always carry full integers.
-- **Busy slots**: a count, never `busy/total`. The total is `QUEUE_CAPACITY`
-  and does not change per request; it is named in the page footer.
+- **Busy slots** (the one-line summary above the tables): a plain count, never
+  `busy/total`. The total is `QUEUE_CAPACITY` and does not change per request;
+  it is named in the page footer.
 - **Durations** (`Wait`, `Work`, `Time`) are `m:ss`.
 - **Speeds** are rounded to whole tokens/second, percentages to one decimal.
 - **A row that ended in an error or an abort carries no token counts, speeds
@@ -115,7 +116,7 @@ with its own `open(path, "a")`. Consequences worth knowing:
   runs as uid 65532), see [INSTALLATION.md](INSTALLATION.md).
 
 Columns: `time` (UTC, `...Z`) and `ts` (epoch seconds), then `model`, `group`,
-`user`, `key`, `session`, `stream`, `wait_s`, `work_s`, `ahead`, `busy`,
+`user`, `key`, `session`, `stream`, `wait_s`, `work_s`, `ahead`,
 `prompt_tokens`, `completion_tokens`, `cached_tokens`, `prefill_tok_s`,
 `decode_tok_s`, `vram_hit`, `pcie_share`, `ok`, `error`.
 
@@ -124,7 +125,7 @@ The file is machine-readable on purpose:
 - token counts are full integers - no rounding, no `K`;
 - the fractional part is separated by a **dot**, and there are no thousands
   separators, so `127540` and `21.8` parse in any locale-aware reader;
-- `busy` is an integer, `stream` and `ok` are `0`/`1`, `time` is UTC;
+- `ahead` is an integer, `stream` and `ok` are `0`/`1`, `time` is UTC;
 - a row with an error or an abort leaves the work columns empty;
 - `session` is the SHA-256 hash of the session id - the client's real id never
   reaches the file.

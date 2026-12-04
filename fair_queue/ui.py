@@ -105,7 +105,7 @@ _PAGE = """<!doctype html>
 <div id="histlegend">Time: when the request finished &middot; Wait: time spent
 waiting for a slot &middot; Work: time holding the slot &middot; Queue at
 arrival: how many requests were already waiting when this one entered the
-queue (ahead) and how many of the slots were busy (busy) &middot;
+queue (ahead) &middot;
 Strm: streaming request &middot; Tokens: how many tokens the prompt and
 the answer took (counted by the backend) &middot; Speed, t/s: how fast the
 backend read the prompt (prefill) and wrote the answer (decode) &middot;
@@ -119,16 +119,14 @@ slower) &middot; Result: done or error (hover for message)</div>
              <th rowspan=2 class="hb rs" id="h-key">Key</th><th rowspan=2 class="ha rs" id="h-session" title="session id, shown as a SHA-256 hash">Session</th>
              <th rowspan=2 class="hb rs" title="seconds waiting for a slot">Wait</th>
              <th rowspan=2 class="ha rs" title="seconds holding the slot">Work</th>
-             <th colspan=2 class=hb title="the queue as it was when this request arrived">Queue at arrival</th>
+             <th rowspan=2 class="hb rs" title="how many requests were already waiting when this one entered the queue">Queue at arrival</th>
              <th rowspan=2 class="ha rs" title="streaming request">Strm</th>
              <th colspan=2 class=hb title="tokens counted by the backend: the prompt and the answer">Tokens</th>
              <th colspan=2 class=ha title="tokens per second measured by the backend: reading the prompt (prefill) and writing the answer (decode)">Speed, t/s</th>
              <th rowspan=2 class="hb rs" title="share of the prompt the backend took from its KV cache">Cache</th>
              <th rowspan=2 class="ha rs vram" title="share of the model's expert lookups the backend served straight from VRAM; +N% pci = the rest read over the bus instead. Backend-reported; empty when the request failed, when the backend no longer reports it, or without QUEUE_BACKEND_STATS_URL">VRAM hit</th>
              <th rowspan=2 class="hb rs" title="done, or error with message on hover">Result</th></tr>
-        <tr class=sub><th class=sb title="requests already waiting when this one arrived">ahead</th>
-            <th class=sa title="how many slots were busy when this request arrived">busy</th>
-            <th class=sb title="prompt tokens">prompt</th>
+         <tr class=sub><th class=sb title="prompt tokens">prompt</th>
             <th class=sa title="generated (completion) tokens">answer</th>
             <th class=sb title="prefill: how fast the backend read the prompt">prefill</th>
             <th class=sa title="decode: how fast it wrote the answer">decode</th></tr></thead>
@@ -211,8 +209,6 @@ function render(d) {
       "</td><td class=ctx>" + fmt(r.work) +
       "</td><td class=ctx title='requests already waiting at arrival'>" +
         (r.ahead == null ? "" : r.ahead) +
-      "</td><td class=ctx title='busy slots when this request arrived'>" +
-        (r.busy == null ? "" : r.busy) +
       "</td><td>" + (r.stream ? "yes" : "") +
       "</td><td class=ctx title='prompt tokens" +
         exact(r.usage && r.usage.p) + "'>" + tok(r.usage && r.usage.p) +
@@ -411,7 +407,6 @@ def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                     "wait": h.get("wait"),
                     "work": h.get("seconds"),
                     "ahead": h.get("ahead"),
-                    "busy": h.get("busy"),
                     "stream": bool(h.get("stream")),
                     "usage": h.get("usage"),
                     "spd_pre": h.get("spd_pre"),
