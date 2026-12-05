@@ -32,7 +32,8 @@ class QueueWaitTimeoutError(Exception):
 @dataclass
 class _UserState:
     # each waiter: {"fut": Future, "info": dict|None, "queued_at": float,
-    #               "key": str|None, "parked_at": float|None}
+    #               "key": str|None, "parked_at": float|None,
+    #               "granted_at": int}
     waiters: Deque[dict] = field(default_factory=deque)
     inflight: bool = False
     running: Optional[dict] = None  # {"info": dict|None, "started_at": float}
@@ -66,6 +67,11 @@ class FairScheduler:
         self._users: Dict[str, _UserState] = {}
         self._inflight = 0
         self._pending = 0
+        # every slot grant bumps this counter; a waiter's `passed` is the
+        # counter distance between its arrival and its grant - how many
+        # requests were accepted into work while it waited (the dashboard's
+        # column)
+        self._granted = 0
 
     # ---------------------------------------------------------------- state
 
@@ -150,6 +156,10 @@ class FairScheduler:
             self._inflight += 1
             self._pending -= 1
             entry = st.waiters.popleft()
+            # requests accepted into work while this one waited (it is not
+            # among them: the counter is bumped after this read)
+            entry["info"]["passed"] = self._granted - entry["granted_at"]
+            self._granted += 1
             st.running = {"info": entry["info"], "started_at": now}
             fut = entry["fut"]
             if not fut.done():
@@ -170,6 +180,10 @@ class FairScheduler:
         still-waiting one replaces its caller (the old caller is cancelled -
         it is a ghost of a dead connection). With park_ttl set, a caller
         cancelled while waiting leaves the entry parked for that long.
+
+        The caller's `info` dict is filled in with `passed` - how many
+        requests took a slot while this one waited - when the slot is
+        granted, or when the caller gives up without one.
 
         Raises QueueFullError when the queue is full, QueueWaitTimeoutError
         after wait_timeout, asyncio.CancelledError when the caller is gone
@@ -192,16 +206,16 @@ class FairScheduler:
                 entry["fut"] = fut
                 entry["parked_at"] = None
                 if info:
-                    entry["info"] = dict(info)
+                    entry["info"] = info   # by reference: `passed` is written into it
                 if not old_fut.done():
                     old_fut.cancel()
         if entry is None:
             if self.max_pending is not None and self._pending >= self.max_pending:
                 raise QueueFullError(f"queue is full ({self.max_pending} waiting)")
             fut = asyncio.get_running_loop().create_future()
-            entry = {"fut": fut, "info": dict(info or {}),
+            entry = {"fut": fut, "info": info if info is not None else {},
                      "queued_at": time.monotonic(), "key": key,
-                     "parked_at": None}
+                     "parked_at": None, "granted_at": self._granted}
             st.waiters.append(entry)
             self._pending += 1
         self._dispatch()
@@ -221,6 +235,9 @@ class FairScheduler:
                 raise
             granted = fut.done() and not fut.cancelled()
             if not granted:
+                # no slot was granted: still record how many requests went
+                # ahead while it waited (the disconnect history row shows it)
+                entry["info"]["passed"] = self._granted - entry["granted_at"]
                 if (isinstance(exc, asyncio.CancelledError) and key is not None
                         and self.park_ttl is not None and entry in st.waiters):
                     entry["parked_at"] = time.monotonic()  # hold the place

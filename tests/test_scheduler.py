@@ -243,6 +243,26 @@ async def test_snapshot_carries_observation_info():
     assert all(u["running"] is None for u in snap["users"])
 
 
+@pytest.mark.asyncio
+async def test_passed_counts_requests_accepted_while_waiting():
+    """info gains `passed`: how many requests were accepted into work (took
+    a slot) while this one waited - 0 when it got a slot at once."""
+    sched = FairScheduler(capacity=2)
+    long_a, long_b = {"tag": "long-a"}, {"tag": "long-b"}
+    a_info, b_info, c_info = {"tag": "a"}, {"tag": "b"}, {"tag": "c"}
+    # two long requests fill the slots; A, B, C queue up behind them
+    t1 = await _spawn(sched, [], "R1", 0.08, info=long_a)
+    t2 = await _spawn(sched, [], "R2", 0.15, info=long_b)
+    t3 = await _spawn(sched, [], "A", 0.01, info=a_info)
+    t4 = await _spawn(sched, [], "B", 0.01, info=b_info)
+    t5 = await _spawn(sched, [], "C", 0.01, info=c_info)
+    await asyncio.gather(t1, t2, t3, t4, t5)
+    assert long_a["passed"] == 0 and long_b["passed"] == 0
+    assert a_info["passed"] == 0     # first to be accepted after arriving
+    assert b_info["passed"] == 1     # A was accepted while B waited
+    assert c_info["passed"] == 2     # A and B were accepted while C waited
+
+
 # --------------------------------------------------- parked positions (reconnect)
 
 @pytest.mark.asyncio

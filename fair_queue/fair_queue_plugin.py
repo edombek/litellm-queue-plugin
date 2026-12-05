@@ -281,7 +281,7 @@ class FairQueueHandler(CustomLogger):
             "session": info.get("session", ""),
             "wait": info.get("wait"),          # seconds waiting for a slot
             "seconds": round(time.monotonic() - started, 1),  # work time
-            "ahead": info.get("ahead"),        # waiters ahead at arrival
+            "passed": info.get("passed"),      # accepted while waiting
             "stream": bool(info.get("stream")),
             "usage": usage,                    # {"p","c","cached"} tokens
             "spd_pre": (timings or {}).get("prompt_per_second"),
@@ -482,7 +482,7 @@ class FairQueueHandler(CustomLogger):
     # ------------------------------------------------------------ csv log
 
     _CSV_FIELDS = ("time", "ts", "model", "group", "user", "key", "session",
-                   "stream", "wait_s", "work_s", "ahead",
+                   "stream", "wait_s", "work_s", "passed",
                    "prompt_tokens", "completion_tokens", "cached_tokens",
                    "prefill_tok_s", "decode_tok_s", "vram_hit", "pcie_share",
                    "ok", "error")
@@ -528,7 +528,7 @@ class FairQueueHandler(CustomLogger):
             # a hash, stable for joining, never the client's real id
             hashlib.sha256(session.encode("utf-8")).hexdigest() if session else "",
             int(bool(entry.get("stream"))), entry.get("wait"),
-            entry.get("seconds"), entry.get("ahead"),
+            entry.get("seconds"), entry.get("passed"),
             usage.get("p"), usage.get("c"), usage.get("cached"),
             entry.get("spd_pre"), entry.get("spd_dec"),
             entry.get("hit"), entry.get("pcie"),
@@ -566,17 +566,14 @@ class FairQueueHandler(CustomLogger):
             )
 
         sched = self._scheduler_for(model)
-        snap = sched.snapshot()
         info = {
             "user": self._user_of(user_api_key_dict) or "",
             "key": self._key_label(user_api_key_dict),
             "session": self._session_of(data, rid),
             "stream": bool(data.get("stream")),
-            # queue situation at arrival (for the history table): how many
-            # requests were already waiting.  Busy slots at arrival are not
-            # recorded - a request that had to wait always found the queue's
-            # full capacity busy, so the number carried no information
-            "ahead": snap["pending"],
+            # "passed" (how many requests took a slot while this one
+            # waited) is written into this dict by the scheduler when the
+            # slot is granted, or when the caller gives up without one
             "rid": rid[:8],
         }
 
@@ -613,7 +610,7 @@ class FairQueueHandler(CustomLogger):
                 "session": info["session"],
                 "wait": round(time.monotonic() - t_enqueue, 1),
                 "seconds": None,
-                "ahead": info["ahead"],
+                "passed": info.get("passed"),
                 "stream": info["stream"], "usage": None, "ok": False,
                 "err": "client disconnected while waiting",
             }, group)

@@ -103,9 +103,9 @@ _PAGE = """<!doctype html>
 </table>
 <h2>History (last requests)</h2>
 <div id="histlegend">Time: when the request finished &middot; Wait: time spent
-waiting for a slot &middot; Work: time holding the slot &middot; Queue at
-arrival: how many requests were already waiting when this one entered the
-queue (ahead) &middot;
+waiting for a slot &middot; Work: time holding the slot &middot; Passed
+ahead: how many requests took a slot while this one waited for it (passed)
+&middot;
 Strm: streaming request &middot; Tokens: how many tokens the prompt and
 the answer took (counted by the backend) &middot; Speed, t/s: how fast the
 backend read the prompt (prefill) and wrote the answer (decode) &middot;
@@ -119,7 +119,7 @@ slower) &middot; Result: done or error (hover for message)</div>
              <th rowspan=2 class="hb rs" id="h-key">Key</th><th rowspan=2 class="ha rs" id="h-session" title="session id, shown as a SHA-256 hash">Session</th>
              <th rowspan=2 class="hb rs" title="seconds waiting for a slot">Wait</th>
              <th rowspan=2 class="ha rs" title="seconds holding the slot">Work</th>
-             <th rowspan=2 class="hb rs" title="how many requests were already waiting when this one entered the queue">Queue at arrival</th>
+             <th rowspan=2 class="hb rs" title="how many requests took a slot while this one waited for it">Passed ahead</th>
              <th rowspan=2 class="ha rs" title="streaming request">Strm</th>
              <th colspan=2 class=hb title="tokens counted by the backend: the prompt and the answer">Tokens</th>
              <th colspan=2 class=ha title="tokens per second measured by the backend: reading the prompt (prefill) and writing the answer (decode)">Speed, t/s</th>
@@ -207,8 +207,8 @@ function render(d) {
       "</td><td>" + esc(r.session) +
       "</td><td class=ctx>" + fmt(r.wait) +
       "</td><td class=ctx>" + fmt(r.work) +
-      "</td><td class=ctx title='requests already waiting at arrival'>" +
-        (r.ahead == null ? "" : r.ahead) +
+      "</td><td class=ctx title='requests that took a slot while this one waited'>" +
+        (r.passed == null ? "" : r.passed) +
       "</td><td>" + (r.stream ? "yes" : "") +
       "</td><td class=ctx title='prompt tokens" +
         exact(r.usage && r.usage.p) + "'>" + tok(r.usage && r.usage.p) +
@@ -406,7 +406,7 @@ def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                     "session": _hash_session(h.get("session", "")),
                     "wait": h.get("wait"),
                     "work": h.get("seconds"),
-                    "ahead": h.get("ahead"),
+                    "passed": h.get("passed"),
                     "stream": bool(h.get("stream")),
                     "usage": h.get("usage"),
                     "spd_pre": h.get("spd_pre"),

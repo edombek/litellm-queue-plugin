@@ -294,7 +294,7 @@ def test_dashboard_serves_live_stats(stack):
     assert h["ok"] is True and h["err"] is None
     assert h["session"] == hashlib.sha256(b"sess-42").hexdigest()[:8]
     assert h["wait"] is not None and h["work"] > 0
-    assert h["ahead"] is not None
+    assert h["passed"] is not None
     assert "busy" not in h           # the column is gone, not merely empty
     assert h["usage"] and h["usage"]["c"] >= 1
     # no QUEUE_BACKEND_STATS_URL in this test: the backend columns stay empty
