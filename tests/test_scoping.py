@@ -17,8 +17,7 @@ import pytest
 # each build so repeated make_handler() calls in one test stay independent
 _QUEUE_ENV_KEYS = (
     "QUEUE_MODELS", "QUEUE_SKIP_MODELS", "QUEUE_MODEL_CAPACITY",
-    "QUEUE_GROUP_BY", "QUEUE_ONE_PER_GROUP",
-    "QUEUE_MAX_PARALLEL_PER_GROUP", "QUEUE_HISTORY_LIMIT",
+    "QUEUE_GROUP_BY", "QUEUE_MAX_PARALLEL_PER_GROUP", "QUEUE_HISTORY_LIMIT",
     "QUEUE_PARK_TTL", "QUEUE_CSV_LOG", "QUEUE_BACKEND_STATS_URL",
 )
 
@@ -158,19 +157,15 @@ def test_group_by_key(make_handler):
 
 def test_max_per_group_setting(make_handler):
     """QUEUE_MAX_PARALLEL_PER_GROUP reaches the scheduler (0 = no cap);
-    anything unparseable keeps the default of 1. The legacy boolean
-    QUEUE_ONE_PER_GROUP still works when the new variable is absent, and
-    the new variable wins when both are set."""
+    anything unparseable keeps the default of 1.  The removed boolean
+    QUEUE_ONE_PER_GROUP is ignored entirely."""
     assert make_handler().max_per_group == 1
     assert make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="2").max_per_group == 2
     assert make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="0").max_per_group == 0
     assert make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="garbage").max_per_group == 1
     assert make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="-3").max_per_group == 1
+    assert make_handler(QUEUE_ONE_PER_GROUP="0").max_per_group == 1
     assert make_handler(QUEUE_ONE_PER_GROUP="1").max_per_group == 1
-    assert make_handler(QUEUE_ONE_PER_GROUP="0").max_per_group == 0
-    both = make_handler(QUEUE_ONE_PER_GROUP="0",
-                        QUEUE_MAX_PARALLEL_PER_GROUP="2")
-    assert both.max_per_group == 2
     h = make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="2")
     assert h._scheduler_for("model-a").max_per_group == 2
 
