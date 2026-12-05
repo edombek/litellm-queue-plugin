@@ -46,7 +46,8 @@ _PAGE = """<!doctype html>
   body { font-family: ui-monospace, Menlo, Consolas, monospace;
          background: #101418; color: #d8dee4; margin: 2rem; }
   h1 { font-size: 1.1rem; font-weight: 600; }
-  #summary { color: #8b949e; margin-bottom: 1rem; }
+  #summary { color: #8b949e; margin-bottom: .35rem; }
+  #limits { color: #8b949e; margin-bottom: 1rem; font-size: .85rem; }
   table { border-collapse: collapse; width: 100%; max-width: 1800px; }
   th, td { text-align: left; padding: .3rem .55rem;
            border-bottom: 1px solid #21262d;
@@ -95,6 +96,7 @@ _PAGE = """<!doctype html>
 <body>
 <h1>LiteLLM request queue</h1>
 <div id="summary">connecting...</div>
+<div id="limits"></div>
 <table id="live">
   <thead><tr><th data-col=pos class=ha title="predicted start position inside that model's queue (each queued model numbers its own line); a parked row keeps its place, so its number applies once the retry reattaches">#</th>
              <th data-col=model class=hb>Model</th><th data-col=user id="th-user" class="ha" title="queue identity (its header cell is marked)">User</th>
@@ -168,10 +170,38 @@ function fmtTok(n) {
 function render(d) {
   const mode = d.group_by || "user";
   document.getElementById("summary").textContent =
-    d.models.map((m) =>
-      m.model + ": " + m.inflight + " busy, waiting "
-      + m.pending).join(" - ") +
-    "  |  queue by: " + mode;
+    d.models.length
+      ? d.models.map((m) =>
+          m.model + ": " + m.inflight + " busy, waiting "
+          + m.pending).join(" - ")
+      : "no live queues yet";
+  // the active queue limits, right above the table: what the scheduler
+  // enforces, so a row never has to be decoded from the config files
+  const lim = d.limits;
+  const limEl = document.getElementById("limits");
+  if (!lim) {
+    limEl.style.display = "none";
+  } else {
+    const parts = [
+      "group by " + lim.group_by,
+      lim.max_per_group > 0
+        ? "up to " + lim.max_per_group + " requests in flight per group"
+        : "no per-group cap - a group may take all the slots",
+    ];
+    if (d.models.length)
+      parts.push("slots per model: " + d.models
+        .map((m) => m.model + " " + m.capacity).join(", "));
+    parts.push(lim.max_pending != null
+      ? "max " + lim.max_pending + " waiting per queue"
+      : "no waiting limit");
+    parts.push(lim.wait_timeout != null
+      ? "wait timeout " + lim.wait_timeout + " s"
+      : "no wait timeout");
+    parts.push(lim.park_ttl != null
+      ? "a dropped client keeps its place " + lim.park_ttl + " s"
+      : "dropped clients lose their place");
+    limEl.textContent = "Active limits · " + parts.join(" · ");
+  }
   // the queue identity is marked in the live table's header cell only: no
   // tint over the rows, and none at all in the history (a log, not a queue)
   for (const col of ["user", "key", "session"]) {
@@ -437,11 +467,14 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
 
 def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                group_by: str = "user",
-               history_provider: Optional[Callable[[], list[dict]]] = None
+               history_provider: Optional[Callable[[], list[dict]]] = None,
+               limits: Optional[dict] = None
                ) -> FastAPI:
     """schedulers_provider returns {model_name: FairScheduler} on each call;
     group_by is the active QUEUE_GROUP_BY mode (shown/highlighted);
-    history_provider returns completed requests, newest first."""
+    history_provider returns completed requests, newest first; limits is the
+    active queue settings dict shown above the live table (group identity,
+    per-group in-flight cap, waiting cap, wait timeout, park TTL)."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     def stats() -> dict:
@@ -490,7 +523,7 @@ def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                     "age": round(now - h.get("ts", now), 1),
                 })
         return {"models": models, "rows": rows, "history": history,
-                "group_by": group_by, "ts": now}
+                "group_by": group_by, "limits": limits, "ts": now}
 
     @app.get("/queue")
     async def page() -> HTMLResponse:

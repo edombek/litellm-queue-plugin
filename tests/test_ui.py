@@ -250,6 +250,36 @@ async def test_prediction_holds_a_capped_group_back():
 
 
 @pytest.mark.asyncio
+async def test_stats_carry_the_active_limits_for_the_header_line():
+    """The limits shown above the live table travel in the stats payload:
+    group identity, per-group in-flight cap, waiting cap, wait timeout and
+    park TTL - whatever the app was built with."""
+    sched = FairScheduler(capacity=2)
+    limits = {"group_by": "user", "max_per_group": 2, "max_pending": 64,
+              "wait_timeout": 900.0, "park_ttl": 120.0}
+    app = create_app(lambda: {"model-a": sched}, limits=limits)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ui") as c:
+        data = (await c.get("/queue/stats")).json()
+    assert data["limits"] == limits
+    # without limits the payload says null and the page hides the line
+    app2 = create_app(lambda: {"model-a": FairScheduler(capacity=1)})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app2),
+                                 base_url="http://ui") as c:
+        assert (await c.get("/queue/stats")).json()["limits"] is None
+
+
+def test_page_draws_the_limits_line_above_the_table():
+    """The active limits are written above the queue table itself; the
+    summary no longer repeats the queue identity (the limits line does)."""
+    page = _PAGE
+    assert '<div id="limits"></div>' in page
+    assert page.index('<div id="limits"></div>') < page.index('<table id="live">')
+    assert "Active limits" in page
+    assert "queue by:" not in page          # old summary fragment, gone
+
+
+@pytest.mark.asyncio
 async def test_parked_position_keeps_its_number():
     """A waiter whose client dropped keeps its place in line: it shows up as
     parked AND with the number of the position it is holding."""

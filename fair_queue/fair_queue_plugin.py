@@ -418,7 +418,12 @@ class FairQueueHandler(CustomLogger):
 
             cfg = uvicorn.Config(
                 create_app(self.get_schedulers, group_by=self.group_by,
-                           history_provider=self._history_snapshot),
+                           history_provider=self._history_snapshot,
+                           limits={"group_by": self.group_by,
+                                   "max_per_group": self.max_per_group,
+                                   "max_pending": self.max_pending,
+                                   "wait_timeout": self.wait_timeout,
+                                   "park_ttl": self.park_ttl}),
                 host="0.0.0.0",
                 port=port,
                 log_level="warning",

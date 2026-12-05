@@ -20,7 +20,13 @@ on an internal interface only.
 requests in this picture are made up.*
 
 Above the tables there is a one-line summary: busy slots and waiting requests
-per queued model, and the identity the queue is built on (`QUEUE_GROUP_BY`).
+per queued model. Right below it, above the live table, a line spells out
+the **active queue limits**: the identity the queue is built on
+(`QUEUE_GROUP_BY`), how many requests a group may hold in flight
+(`QUEUE_MAX_PARALLEL_PER_GROUP`), the slots per model (`QUEUE_CAPACITY` /
+`QUEUE_MODEL_CAPACITY`), the waiting cap (`QUEUE_MAX_PENDING`), the wait
+timeout (`QUEUE_WAIT_TIMEOUT`) and how long a dropped client keeps its place
+(`QUEUE_PARK_TTL`).
 
 ## Live table
 
@@ -28,10 +34,9 @@ Current requests, one list across all queues: **every running request first**
 (whatever model it belongs to - with `QUEUE_MAX_PARALLEL_PER_GROUP` above
 1 one user can hold several slots and show several running rows), then that
 model's **free slots**, then the waiters **in predicted start order** (the
-page runs
-the same ordering logic as the dispatcher, so the prediction is not a
-guess), then parked positions at the bottom. A column whose every value is
-blank is not drawn at all.
+page runs the same ordering logic as the dispatcher, so the prediction is
+not a guess), then parked positions at the bottom. A column whose every
+value is blank is not drawn at all.
 
 | Column | Meaning |
 |---|---|
