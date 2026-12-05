@@ -70,6 +70,7 @@ _PAGE = """<!doctype html>
   .run  { color: #3fb950; }
   .wait { color: #d29922; }
   .err  { color: #f85149; }
+  .free { color: #6e7681; font-style: italic; }
   .pos  { color: #8b949e; }
   .ctx  { color: #8b949e; }
   .hl   { background: #1d2a3a !important; border-radius: 3px; }
@@ -94,18 +95,17 @@ _PAGE = """<!doctype html>
 <body>
 <h1>LiteLLM request queue</h1>
 <div id="summary">connecting...</div>
-<table>
-  <thead><tr><th class=ha title="predicted start position inside that model's queue (each queued model numbers its own line); a parked row keeps its place, so its number applies once the retry reattaches">#</th>
-             <th class=hb>Model</th><th id="th-user" class="ha" title="queue identity (its header cell is marked)">User</th>
-             <th id="th-key" class=hb>Key</th><th id="th-session" class=ha title="session id, shown as a SHA-256 hash">Session</th>
-             <th class=hb>State</th><th class=ha title="running: time in work; waiting: time in queue">Time</th></tr></thead>
+<table id="live">
+  <thead><tr><th data-col=pos class=ha title="predicted start position inside that model's queue (each queued model numbers its own line); a parked row keeps its place, so its number applies once the retry reattaches">#</th>
+             <th data-col=model class=hb>Model</th><th data-col=user id="th-user" class="ha" title="queue identity (its header cell is marked)">User</th>
+             <th data-col=key id="th-key" class=hb>Key</th><th data-col=session id="th-session" class=ha title="session id, shown as a SHA-256 hash">Session</th>
+             <th data-col=state class=hb>State</th><th data-col=time class=ha title="running: time in work; waiting: time in queue">Time</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
 <h2>History (last requests)</h2>
 <div id="histlegend">Time: when the request finished &middot; Wait: time spent
-waiting for a slot &middot; Work: time holding the slot &middot; Passed
-ahead: how many requests took a slot while this one waited for it (passed)
-&middot;
+waiting for a slot &middot; Work: time holding the slot &middot; Passed: how
+many requests took a slot while this one waited for it &middot;
 Strm: streaming request &middot; Tokens: how many tokens the prompt and
 the answer took (counted by the backend) &middot; Speed, t/s: how fast the
 backend read the prompt (prefill) and wrote the answer (decode) &middot;
@@ -114,29 +114,29 @@ backend served from its KV cache &middot; VRAM hit: share of the model's
 expert lookups answered from graphics memory (+N% pci = read over the bus,
 slower) &middot; Result: done or error (hover for message)</div>
 <table id="hist">
-  <thead><tr><th rowspan=2 class="ha rs" title="finish time (browser clock)">Time</th>
-             <th rowspan=2 class="hb rs">Model</th><th rowspan=2 class="ha rs" id="h-user">User</th>
-             <th rowspan=2 class="hb rs" id="h-key">Key</th><th rowspan=2 class="ha rs" id="h-session" title="session id, shown as a SHA-256 hash">Session</th>
-             <th rowspan=2 class="hb rs" title="seconds waiting for a slot">Wait</th>
-             <th rowspan=2 class="ha rs" title="seconds holding the slot">Work</th>
-             <th rowspan=2 class="hb rs" title="how many requests took a slot while this one waited for it">Passed ahead</th>
-             <th rowspan=2 class="ha rs" title="streaming request">Strm</th>
-             <th colspan=2 class=hb title="tokens counted by the backend: the prompt and the answer">Tokens</th>
-             <th colspan=2 class=ha title="tokens per second measured by the backend: reading the prompt (prefill) and writing the answer (decode)">Speed, t/s</th>
-             <th rowspan=2 class="hb rs" title="share of the prompt the backend took from its KV cache">Cache</th>
-             <th rowspan=2 class="ha rs vram" title="share of the model's expert lookups the backend served straight from VRAM; +N% pci = the rest read over the bus instead. Backend-reported; empty when the request failed, when the backend no longer reports it, or without QUEUE_BACKEND_STATS_URL">VRAM hit</th>
-             <th rowspan=2 class="hb rs" title="done, or error with message on hover">Result</th></tr>
-         <tr class=sub><th class=sb title="prompt tokens">prompt</th>
-            <th class=sa title="generated (completion) tokens">answer</th>
-            <th class=sb title="prefill: how fast the backend read the prompt">prefill</th>
-            <th class=sa title="decode: how fast it wrote the answer">decode</th></tr></thead>
+  <thead><tr><th data-col=time rowspan=2 class="ha rs" title="finish time (browser clock)">Time</th>
+             <th data-col=model rowspan=2 class="hb rs">Model</th><th data-col=user rowspan=2 class="ha rs" id="h-user">User</th>
+             <th data-col=key rowspan=2 class="hb rs" id="h-key">Key</th><th data-col=session rowspan=2 class="ha rs" id="h-session" title="session id, shown as a SHA-256 hash">Session</th>
+             <th data-col=wait rowspan=2 class="hb rs" title="seconds waiting for a slot">Wait</th>
+             <th data-col=work rowspan=2 class="ha rs" title="seconds holding the slot">Work</th>
+             <th data-col=passed rowspan=2 class="hb rs" title="how many requests took a slot while this one waited for it">Passed</th>
+             <th data-col=stream rowspan=2 class="ha rs" title="streaming request">Strm</th>
+             <th data-col=tokens colspan=2 class=hb title="tokens counted by the backend: the prompt and the answer">Tokens</th>
+             <th data-col=speed colspan=2 class=ha title="tokens per second measured by the backend: reading the prompt (prefill) and writing the answer (decode)">Speed, t/s</th>
+             <th data-col=cache rowspan=2 class="hb rs" title="share of the prompt the backend took from its KV cache">Cache</th>
+             <th data-col=vram rowspan=2 class="ha rs vram" title="share of the model's expert lookups the backend served straight from VRAM; +N% pci = the rest read over the bus instead. Backend-reported; empty when the request failed, when the backend no longer reports it, or without QUEUE_BACKEND_STATS_URL">VRAM hit</th>
+             <th data-col=result rowspan=2 class="hb rs" title="done, or error with message on hover">Result</th></tr>
+         <tr class=sub><th data-col=prompt class=sb title="prompt tokens">prompt</th>
+            <th data-col=answer class=sa title="generated (completion) tokens">answer</th>
+            <th data-col=prefill class=sb title="prefill: how fast the backend read the prompt">prefill</th>
+            <th data-col=decode class=sa title="decode: how fast it wrote the answer">decode</th></tr></thead>
   <tbody id="hrows"></tbody>
 </table>
 <div id="status"></div>
 <footer>View-only snapshot of the in-proxy request queues
 (one queue per queued model; capacity-limited slots, per-group FIFO,
 fair rotation by last success; each model has QUEUE_CAPACITY slots). Rows
-are ordered: running first, then
+are ordered: running first, then free slots, then
 waiting, then parked. The # column is the predicted start position inside
 that model's queue, so two models can both show a #1. A parked row (its
 client dropped) keeps its place in line and shows its number too: it
@@ -181,16 +181,24 @@ function render(d) {
   }
   const esc = (x) => String(x ?? "").replace(/[&<>"]/g,
     (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-  document.getElementById("rows").innerHTML = d.rows.map((r) =>
-    "<tr><td class=pos>" + (r.pos ?? "") + "</td><td>" + esc(r.model) +
-    "</td><td>" + esc(r.user) +
-    "</td><td>" + esc(r.key) +
-    "</td><td>" + esc(r.session) +
-    "</td><td class=" + (r.state === "running" ? "run>running"
-      : r.state === "parked" ? "wait>parked" : "wait>waiting") +
-    "</td><td>" + fmt(r.seconds) +
-    "</td></tr>").join("");
-  document.getElementById("hrows").innerHTML = (d.history || []).map((r) => {
+  document.getElementById("rows").innerHTML = d.rows.map((r) => {
+    if (r.state === "free")          // an idle slot, drawn for visibility
+      return "<tr><td data-col=pos class=pos></td><td data-col=model>" +
+        esc(r.model) + "</td><td data-col=user></td><td data-col=key></td>" +
+        "<td data-col=session></td><td data-col=state class=free>free</td>" +
+        "<td data-col=time></td></tr>";
+    return "<tr><td data-col=pos class=pos>" + (r.pos ?? "") +
+      "</td><td data-col=model>" + esc(r.model) +
+      "</td><td data-col=user>" + esc(r.user) +
+      "</td><td data-col=key>" + esc(r.key) +
+      "</td><td data-col=session>" + esc(r.session) +
+      "</td><td data-col=state class=" + (r.state === "running" ? "run>running"
+        : r.state === "parked" ? "wait>parked" : "wait>waiting") +
+      "></td><td data-col=time>" + fmt(r.seconds) +
+      "</td></tr>";
+  }).join("");
+  const hist = d.history || [];
+  document.getElementById("hrows").innerHTML = hist.map((r) => {
     const tok = (v) => (v == null ? "" : fmtTok(v));
     // hovering the shortened number reveals the exact count
     const exact = (v) => (v == null ? "" : ": " + v);
@@ -201,28 +209,75 @@ function render(d) {
     const vram = r.hit == null ? "" :
       (100 * r.hit).toFixed(1) + "%" +
       (r.pcie > 0 ? " +" + (100 * r.pcie).toFixed(1) + "% pci" : "");
-    return "<tr><td class=pos>" + fmtTime(r.ts) + "</td><td>" + esc(r.model) +
-      "</td><td>" + esc(r.user) +
-      "</td><td>" + esc(r.key) +
-      "</td><td>" + esc(r.session) +
-      "</td><td class=ctx>" + fmt(r.wait) +
-      "</td><td class=ctx>" + fmt(r.work) +
-      "</td><td class=ctx title='requests that took a slot while this one waited'>" +
+    return "<tr><td data-col=time class=pos>" + fmtTime(r.ts) +
+      "</td><td data-col=model>" + esc(r.model) +
+      "</td><td data-col=user>" + esc(r.user) +
+      "</td><td data-col=key>" + esc(r.key) +
+      "</td><td data-col=session>" + esc(r.session) +
+      "</td><td data-col=wait class=ctx>" + fmt(r.wait) +
+      "</td><td data-col=work class=ctx>" + fmt(r.work) +
+      "</td><td data-col=passed class=ctx title='requests that took a slot while this one waited'>" +
         (r.passed == null ? "" : r.passed) +
-      "</td><td>" + (r.stream ? "yes" : "") +
-      "</td><td class=ctx title='prompt tokens" +
+      "</td><td data-col=stream>" + (r.stream ? "yes" : "") +
+      "</td><td data-col=prompt class=ctx title='prompt tokens" +
         exact(r.usage && r.usage.p) + "'>" + tok(r.usage && r.usage.p) +
-      "</td><td class=ctx title='completion tokens" +
+      "</td><td data-col=answer class=ctx title='completion tokens" +
         exact(r.usage && r.usage.c) + "'>" + tok(r.usage && r.usage.c) +
-      "</td><td class=ctx title='prompt tokens per second'>" + rpref +
-      "</td><td class=ctx title='completion tokens per second'>" + rdec +
-      "</td><td class=ctx title='prompt tokens served from KV cache'>" + ch +
-      "</td><td class='ctx vram' title='expert lookups answered from VRAM'>" + vram +
-      "</td><td class=" + (r.ok ? "run" : "err") +
+      "</td><td data-col=prefill class=ctx title='prompt tokens per second'>" + rpref +
+      "</td><td data-col=decode class=ctx title='completion tokens per second'>" + rdec +
+      "</td><td data-col=cache class=ctx title='prompt tokens served from KV cache'>" + ch +
+      "</td><td data-col=vram class='ctx vram' title='expert lookups answered from VRAM'>" + vram +
+      "</td><td data-col=result class=" + (r.ok ? "run" : "err") +
         (r.ok ? "" : " title='" + esc(r.err || "") + "'") + ">" +
         (r.ok ? "done" : esc(String(r.err || "").slice(0, 30))) +
       "</td></tr>";
   }).join("");
+  // a column whose every value is blank is not drawn at all: blanks say
+  // nothing and cost width.  The token and speed sub-columns sit under
+  // spanning headers, so each group hides as a whole, never half of it.
+  const hideBlanks = (rows, cols) => {
+    const hide = {};
+    if (!rows.length) return hide;   // no rows: the headers stay as they are
+    for (const [id, has] of cols) if (!rows.some(has)) hide[id] = true;
+    return hide;
+  };
+  const apply = (table, hide) => table
+    .querySelectorAll("[data-col]")
+    .forEach((el) => { el.style.display = hide[el.dataset.col] ? "none" : ""; });
+  apply(document.getElementById("live"), hideBlanks(d.rows, [
+    ["pos", (r) => r.pos != null],
+    ["model", (r) => r.model],
+    ["user", (r) => r.user],
+    ["key", (r) => r.key],
+    ["session", (r) => r.session],
+    ["state", (r) => r.state],
+    ["time", (r) => r.seconds != null],
+  ]));
+  const histHide = hideBlanks(hist, [
+    ["time", (r) => r.ts != null],
+    ["model", (r) => r.model],
+    ["user", (r) => r.user],
+    ["key", (r) => r.key],
+    ["session", (r) => r.session],
+    ["wait", (r) => r.wait != null],
+    ["work", (r) => r.work != null],
+    ["passed", (r) => r.passed != null],
+    ["stream", (r) => r.stream],
+    ["cache", (r) => r.usage && r.usage.cached != null && r.usage.p],
+    ["vram", (r) => r.hit != null],
+    ["result", () => true],
+  ]);
+  if (hist.length) {
+    const noTok = !hist.some((r) => (r.usage && r.usage.p != null) ||
+                                    (r.usage && r.usage.c != null));
+    const noSpd = !hist.some((r) => r.spd_pre != null || r.spd_dec != null);
+    if (noTok) histHide.tokens = histHide.prompt = histHide.answer = true;
+    if (noSpd) histHide.speed = histHide.prefill = histHide.decode = true;
+  }
+  apply(document.getElementById("hist"), histHide);
+  // the sub-header row holds nothing once both groups are hidden
+  document.querySelector("#hist thead tr.sub").style.display =
+    (histHide.tokens && histHide.speed) ? "none" : "";
 }
 function connect() {
   const es = new EventSource("/queue/events");
@@ -245,14 +300,15 @@ connect();
 def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
     """Predict the real start order of the waiting requests.
 
-    The queue is a list of USERS and the dispatcher skips a user that is
-    already running (strict one-request-per-user rule), so the waiters of
-    a busy user actually start AFTER the waiters of users queued behind
-    them. A plain per-user listing hides this. The simulation replays the
-    dispatch loop on the snapshot: scan users in queue order, take the
-    first one that is idle and has waiters; when no slot is free assume
-    the oldest running request finishes successfully - it moves that user
-    to the tail (fair rotation) and frees the slot.
+    The queue is a list of USERS and, while QUEUE_ONE_PER_GROUP holds (the
+    default), the dispatcher skips a user that is already running, so the
+    waiters of a busy user actually start AFTER the waiters of users queued
+    behind them. With the rule lifted a running user stays eligible: its
+    backlog can take the next free slot right away. The simulation replays
+    the dispatch loop on the snapshot: scan users in queue order, take the
+    first eligible one that has waiters; when no slot is free assume the
+    oldest running request finishes successfully - it moves that user to
+    the tail (fair rotation) and frees the slot.
 
     Returns [(user, index-in-that-user's-waiting_detail), ...] in the
     predicted start order.  include_parked also lines up parked positions:
@@ -263,15 +319,16 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
     order = [u["user"] for u in snap["users"]]
     waiters = {name: list(range(len(u["waiting_detail"])))
                for name, u in users.items()}
-    running = {name: bool(u["running"]) for name, u in users.items()}
+    running = {name: len(u["running"]) for name, u in users.items()}
+    one_per_group = snap.get("one_per_group", True)
     inflight, capacity = snap["inflight"], snap["capacity"]
 
     # running requests finish oldest-start first; each started request
     # completes after everything already running (FIFO completion guess)
-    finishing = deque(
-        sorted((n for n in order if running[n]),
-               key=lambda n: -(users[n]["running"] or {}).get("elapsed", 0))
-    )
+    events = [(name, users[name]["running"][i].get("elapsed") or 0)
+              for name in order for i in range(running[name])]
+    events.sort(key=lambda e: -e[1])
+    finishing = deque(name for name, _ in events)
 
     predicted: list[tuple[str, int]] = []
     parked = {name: [w.get("parked") for w in u["waiting_detail"]]
@@ -280,7 +337,7 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
         while inflight < capacity:
             pick, wi = None, None
             for n in order:
-                if running[n]:
+                if one_per_group and running[n]:
                     continue
                 # parked positions cannot start until reattached/expired,
                 # but they do keep their place in line
@@ -293,12 +350,12 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
                 break
             waiters[pick].remove(wi)
             predicted.append((pick, wi))
-            running[pick] = True
+            running[pick] += 1
             inflight += 1
             finishing.append(pick)
         if finishing:
             done = finishing.popleft()
-            running[done] = False
+            running[done] -= 1
             inflight -= 1
             order.remove(done)
             order.append(done)      # success -> tail of the user queue
@@ -308,8 +365,9 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
 
 
 def _rows(model: str, scheduler: Any) -> list[dict]:
-    """Flatten one snapshot: running first, then waiting in PREDICTED
-    start order (global position, not grouped per user).
+    """Flatten one snapshot: running first, then the model's free slots,
+    then waiting in PREDICTED start order (global position, not grouped per
+    user).
 
     The scheduler is keyed by the queue identity (user/key/session per
     QUEUE_GROUP_BY); the row shows the human-readable user label from
@@ -318,8 +376,8 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
     snap = scheduler.snapshot()
     rows = []
     for u in snap["users"]:
-        if u["running"]:
-            info = u["running"]["info"] or {}
+        for r in u["running"]:
+            info = r["info"] or {}
             rows.append({
                 "pos": None,
                 "model": model,
@@ -327,8 +385,20 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
                 "key": info.get("key", ""),
                 "session": _hash_session(info.get("session", "")),
                 "state": "running",
-                "seconds": u["running"]["elapsed"],
+                "seconds": r["elapsed"],
             })
+    # free slots, drawn between the running rows and the queue: the idle
+    # capacity is visible at a glance, not only as the absence of rows
+    for _ in range(max(0, snap["capacity"] - snap["inflight"])):
+        rows.append({
+            "pos": None,
+            "model": model,
+            "user": "",
+            "key": "",
+            "session": "",
+            "state": "free",
+            "seconds": None,
+        })
     users = {u["user"]: u for u in snap["users"]}
     listed = set()
     for pos, (user, wi) in enumerate(_predict(snap, include_parked=True),
@@ -384,10 +454,11 @@ def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                 "pending": snap["pending"],
             })
             rows.extend(_rows(name, sched))
-        # one table for all queues: running first (whatever their model), then
-        # the waiters in their predicted start order (every queued model
-        # numbers its own line), parked positions at the very bottom
-        rank = {"running": 0, "waiting": 1, "parked": 2}
+        # one table for all queues: running first (whatever their model),
+        # then the models' free slots, then the waiters in their predicted
+        # start order (every queued model numbers its own line), parked
+        # positions at the very bottom
+        rank = {"running": 0, "free": 1, "waiting": 2, "parked": 3}
         rows.sort(key=lambda r: (
             rank.get(r["state"], 9),
             r["model"],

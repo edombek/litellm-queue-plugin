@@ -235,12 +235,12 @@ async def test_snapshot_carries_observation_info():
     snap = sched.snapshot()
     a = next(u for u in snap["users"] if u["user"] == "A")
     b = next(u for u in snap["users"] if u["user"] == "B")
-    assert a["running"]["info"]["session"] == "chat-1"
-    assert a["running"]["elapsed"] >= 0
+    assert a["running"][0]["info"]["session"] == "chat-1"
+    assert a["running"][0]["elapsed"] >= 0
     assert b["waiting_detail"][0]["info"]["key"] == "sk:alias"
     await asyncio.gather(t1, t2)
     snap = sched.snapshot()
-    assert all(u["running"] is None for u in snap["users"])
+    assert all(not u["running"] for u in snap["users"])
 
 
 @pytest.mark.asyncio
@@ -261,6 +261,37 @@ async def test_passed_counts_requests_accepted_while_waiting():
     assert a_info["passed"] == 0     # first to be accepted after arriving
     assert b_info["passed"] == 1     # A was accepted while B waited
     assert c_info["passed"] == 2     # A and B were accepted while C waited
+
+
+@pytest.mark.asyncio
+async def test_one_per_group_off_a_group_takes_all_slots():
+    """QUEUE_ONE_PER_GROUP off: one group's pile-up fills the queue - its
+    own requests still start in arrival order (strict FIFO inside)."""
+    sched = FairScheduler(capacity=2, one_per_group=False)
+    log = []
+    t = [await _spawn(sched, log, "U", 0.05),    # both slots at once
+         await _spawn(sched, log, "U", 0.05),
+         await _spawn(sched, log, "U", 0.01)]    # the third waits for a slot
+    await asyncio.gather(*t)
+    assert [e[1] for e in log if e[0] == "start"] == ["U", "U", "U"]
+
+
+@pytest.mark.asyncio
+async def test_one_per_group_off_newcomer_still_takes_the_next_slot():
+    """With the rule lifted the order between groups is unchanged: a
+    newcomer stands ahead of the served group and takes the slot that
+    frees first - even while that group holds every slot."""
+    sched = FairScheduler(capacity=2, one_per_group=False)
+    log = []
+    first = await _spawn(sched, log, "U", 0.02)  # U earns its first success
+    await asyncio.gather(first)
+    t = [await _spawn(sched, log, "U", 0.05),    # U's pile-up takes both
+         await _spawn(sched, log, "U", 0.05),
+         await _spawn(sched, log, "C", 0.01)]    # newcomer: must wait
+    snap = sched.snapshot()
+    assert snap["order"] == ["C", "U"]           # newcomers stand ahead
+    await asyncio.gather(*t)
+    assert [e[1] for e in log if e[0] == "start"] == ["U", "U", "U", "C"]
 
 
 # --------------------------------------------------- parked positions (reconnect)

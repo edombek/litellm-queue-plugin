@@ -30,8 +30,8 @@ def make_handler(monkeypatch):
     yield _make
     # restore the canonical module state after reloads
     for k in ("QUEUE_MODELS", "QUEUE_SKIP_MODELS", "QUEUE_MODEL_CAPACITY",
-              "QUEUE_GROUP_BY", "QUEUE_HISTORY_LIMIT", "QUEUE_PARK_TTL",
-              "QUEUE_CSV_LOG", "QUEUE_BACKEND_STATS_URL"):
+              "QUEUE_GROUP_BY", "QUEUE_ONE_PER_GROUP", "QUEUE_HISTORY_LIMIT",
+              "QUEUE_PARK_TTL", "QUEUE_CSV_LOG", "QUEUE_BACKEND_STATS_URL"):
         monkeypatch.delenv(k, raising=False)
     mod = importlib.import_module("fair_queue.fair_queue_plugin")
     importlib.reload(mod)
@@ -145,6 +145,18 @@ def test_group_by_key(make_handler):
     j1 = _key(uid="vasya", token="jwt1", jwt=True)
     j2 = _key(uid="vasya", token="jwt2", jwt=True)
     assert h._group_of(j1, {}, "r4") != h._group_of(j2, {}, "r5")
+
+
+def test_one_per_group_flag(make_handler):
+    """QUEUE_ONE_PER_GROUP reaches the scheduler; anything unparseable keeps
+    the default (one in-flight request per group)."""
+    assert make_handler().one_per_group is True
+    assert make_handler(QUEUE_ONE_PER_GROUP="1").one_per_group is True
+    assert make_handler(QUEUE_ONE_PER_GROUP="0").one_per_group is False
+    assert make_handler(QUEUE_ONE_PER_GROUP="false").one_per_group is False
+    assert make_handler(QUEUE_ONE_PER_GROUP="garbage").one_per_group is True
+    h = make_handler(QUEUE_ONE_PER_GROUP="0")
+    assert h._scheduler_for("model-a").one_per_group is False
 
 
 def test_group_by_session(make_handler):

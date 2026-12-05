@@ -2,7 +2,10 @@
 
 Rules (see AGREEMENTS.md):
   * `capacity` slots in total;
-  * at most ONE in-flight request per user -> strict FIFO order inside a user;
+  * at most ONE in-flight request per user by default (`one_per_group`);
+    when it is off a group may hold several slots at once, but its own
+    requests still start in arrival order -> strict FIFO order inside a
+    user;
   * users in the global queue are ordered by their last SUCCESS time
     (oldest success -> closest to the head); a success moves the user to the
     tail, an error leaves the position unchanged;
@@ -35,8 +38,9 @@ class _UserState:
     #               "key": str|None, "parked_at": float|None,
     #               "granted_at": int}
     waiters: Deque[dict] = field(default_factory=deque)
-    inflight: bool = False
-    running: Optional[dict] = None  # {"info": dict|None, "started_at": float}
+    inflight: int = 0               # requests of this group holding slots
+    running: List[dict] = field(default_factory=list)
+    # each running entry: {"info": dict|None, "started_at": float}
     ever_succeeded: bool = False
 
 
@@ -47,6 +51,7 @@ class FairScheduler:
         max_pending: Optional[int] = None,
         wait_timeout: Optional[float] = None,
         park_ttl: Optional[float] = None,
+        one_per_group: bool = True,
     ) -> None:
         if capacity < 1:
             raise ValueError("capacity must be >= 1")
@@ -57,6 +62,10 @@ class FairScheduler:
         # an identical retry reattaches and continues from the same place.
         # None = never park (positions are dropped on cancel).
         self.park_ttl = park_ttl
+        # rule 2 of the queue: a group holds at most one in-flight request;
+        # one_per_group=False lifts it - a group with several chats may take
+        # all the free slots, its own requests still starting in arrival order
+        self.one_per_group = one_per_group
 
         # Ordering invariant of self._order:
         #   newcomers (ever_succeeded=False) first, in arrival order,
@@ -145,14 +154,14 @@ class FairScheduler:
                         self._pending -= 1
                         continue
                     break
-                if st.waiters and not st.inflight \
-                        and st.waiters[0].get("parked_at") is None:
+                if st.waiters and st.waiters[0].get("parked_at") is None \
+                        and (not self.one_per_group or st.inflight == 0):
                     target = (user, st)
                     break
             if target is None:
                 return
             user, st = target
-            st.inflight = True
+            st.inflight += 1
             self._inflight += 1
             self._pending -= 1
             entry = st.waiters.popleft()
@@ -160,7 +169,7 @@ class FairScheduler:
             # among them: the counter is bumped after this read)
             entry["info"]["passed"] = self._granted - entry["granted_at"]
             self._granted += 1
-            st.running = {"info": entry["info"], "started_at": now}
+            st.running.append({"info": entry["info"], "started_at": now})
             fut = entry["fut"]
             if not fut.done():
                 fut.set_result(None)
@@ -261,7 +270,8 @@ class FairScheduler:
     # -------------------------------------------------------------- release
 
     def release(self, user: str, ok: bool) -> bool:
-        """Release the user's slot when their request finishes.
+        """Release one of the user's slots when one of their requests
+        finishes.
 
         ok=True  - success: last_success updated, user moves to the tail.
         ok=False - error/abort: position unchanged.
@@ -270,8 +280,8 @@ class FairScheduler:
         st = self._users.get(user)
         if st is None or not st.inflight:
             return False
-        st.inflight = False
-        st.running = None
+        st.inflight -= 1
+        st.running.pop(0)   # oldest start first: display order only
         self._inflight -= 1
         if ok:
             st.ever_succeeded = True
@@ -293,14 +303,13 @@ class FairScheduler:
                 "succeeded": st.ever_succeeded,
                 "inflight": st.inflight,
                 "waiting": len(st.waiters),
-                "running": None,
+                "running": [
+                    {"info": r["info"],
+                     "elapsed": round(now - r["started_at"], 1)}
+                    for r in st.running
+                ],
                 "waiting_detail": [],
             }
-            if st.running is not None:
-                entry["running"] = {
-                    "info": st.running["info"],
-                    "elapsed": round(now - st.running["started_at"], 1),
-                }
             entry["waiting_detail"] = [
                 {"info": w["info"], "waited": round(now - w["queued_at"], 1),
                  "parked": w.get("parked_at") is not None}
@@ -312,6 +321,7 @@ class FairScheduler:
             "inflight": self._inflight,
             "pending": self._pending,
             "capacity": self.capacity,
+            "one_per_group": self.one_per_group,
             "order": [u["user"] for u in users],
             "users": users,
         }

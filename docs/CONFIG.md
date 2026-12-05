@@ -43,6 +43,7 @@ Related proxy settings the plugin depends on, but does not own:
 | `QUEUE_MODELS` | `*` | comma-separated model_names to queue; `*` = every model |
 | `QUEUE_SKIP_MODELS` | *(empty)* | comma-separated model_names that bypass the queue (wins over `QUEUE_MODELS`) |
 | `QUEUE_GROUP_BY` | `user` | queue identity: `user` (auth user_id / key identity), `key` (the exact credential, hashed), `session` (`metadata.session_id`; falls back to per-call id) |
+| `QUEUE_ONE_PER_GROUP` | `1` | `1`: one group holds at most one in-flight request (strict FIFO inside it); `0`: a group may take all the free slots at once - its own requests still start in arrival order, the order between groups is unchanged |
 | `QUEUE_MAX_PENDING` | `64` | max waiters per model queue; beyond it - instant 503 |
 | `QUEUE_WAIT_TIMEOUT` | `900` | max seconds a request waits for a slot; then 503 |
 | `QUEUE_PARK_TTL` | `120` | seconds a waiting request keeps its queue position after the client disconnects; an identical retry reattaches to it (0 = off) |

@@ -200,3 +200,53 @@ async def test_dashboard_history_and_group_mode():
         assert (h["spd_pre"], h["spd_dec"]) == (42.1, 16.3)
         assert (h["hit"], h["pcie"]) == (0.815, 0.02)
         assert h["ok"] is False and h["err"] == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_free_slots_are_drawn_between_running_and_queue():
+    """Idle slots show up as rows between the running rows and the waiting
+    ones, so the free capacity is visible at a glance.  A waiting row next
+    to free slots happens when the one-per-group rule blocks a user whose
+    first request already runs - its second chat waits with slots idle."""
+    sched = FairScheduler(capacity=3)
+    hold = asyncio.create_task(
+        sched.acquire("alice", {"user": "alice", "session": "chat-1"}))
+    await asyncio.sleep(0.05)
+    wait = asyncio.create_task(
+        sched.acquire("alice", {"user": "alice", "session": "chat-2"}))
+    await asyncio.sleep(0.05)
+
+    app = create_app(lambda: {"model-a": sched})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ui") as c:
+        rows = (await c.get("/queue/stats")).json()["rows"]
+    hold.cancel()
+    wait.cancel()
+    await asyncio.gather(hold, wait, return_exceptions=True)
+
+    assert [(r["state"], r["user"]) for r in rows] == [
+        ("running", "alice"), ("free", ""), ("free", ""),
+        ("waiting", "alice")]
+
+
+@pytest.mark.asyncio
+async def test_idle_queue_shows_only_free_slots():
+    """An empty queue draws its whole capacity as free-slot rows."""
+    sched = FairScheduler(capacity=3)
+    app = create_app(lambda: {"model-a": sched})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ui") as c:
+        rows = (await c.get("/queue/stats")).json()["rows"]
+    assert [r["state"] for r in rows] == ["free", "free", "free"]
+
+
+def test_page_marks_columns_and_uses_the_short_passed_header():
+    """Every cell carries its column id so render() can hide the columns
+    whose values are all blank; the history column is the short "Passed"."""
+    for col in ("pos", "model", "user", "key", "session", "state", "time",
+                "wait", "work", "passed", "stream", "tokens", "speed",
+                "cache", "vram", "result", "prompt", "answer", "prefill",
+                "decode"):
+        assert f"data-col={col}" in _PAGE
+    assert ">Passed</th>" in _PAGE
+    assert "Passed ahead" not in _PAGE

@@ -91,6 +91,16 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    """1/0, true/false, yes/no, on/off; anything else keeps the default."""
+    raw = os.getenv(name, "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
 def _env_list(name: str) -> set[str]:
     return {m.strip() for m in os.getenv(name, "").split(",") if m.strip()}
 
@@ -127,6 +137,11 @@ class FairQueueHandler(CustomLogger):
             )
             group_by = "user"
         self.group_by = group_by
+        # rule 2 of AGREEMENTS: a group holds at most one in-flight request.
+        # QUEUE_ONE_PER_GROUP=0 lifts it: one person's several chats may take
+        # all the slots, while the order between groups (newcomers first,
+        # rotation by last success) is unchanged
+        self.one_per_group = _env_flag("QUEUE_ONE_PER_GROUP", True)
         # seconds a queue position survives its caller (client disconnect);
         # an identical retry reattaches to the parked position. 0 disables.
         park = _env_int("QUEUE_PARK_TTL", 120)
@@ -174,6 +189,7 @@ class FairQueueHandler(CustomLogger):
                 max_pending=self.max_pending,
                 wait_timeout=self.wait_timeout,
                 park_ttl=self.park_ttl,
+                one_per_group=self.one_per_group,
             )
             self.schedulers[model] = sched
         return sched

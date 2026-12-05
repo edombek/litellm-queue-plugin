@@ -25,17 +25,20 @@ per queued model, and the identity the queue is built on (`QUEUE_GROUP_BY`).
 ## Live table
 
 Current requests, one list across all queues: **every running request first**
-(whatever model it belongs to), then the waiters **in predicted start order**
-(the page runs the same ordering logic as the dispatcher, so the prediction is
-not a guess), then parked positions at the bottom.
+(whatever model it belongs to - with `QUEUE_ONE_PER_GROUP=0` one user can
+hold several slots and show several running rows), then that model's
+**free slots**, then the waiters **in predicted start order** (the page runs
+the same ordering logic as the dispatcher, so the prediction is not a
+guess), then parked positions at the bottom. A column whose every value is
+blank is not drawn at all.
 
 | Column | Meaning |
 |---|---|
-| `#` | predicted start position inside that model's queue - two models can each show a `#1`; running rows have none, a parked row keeps the number of the place it holds |
+| `#` | predicted start position inside that model's queue - two models can each show a `#1`; running and free rows have none, a parked row keeps the number of the place it holds |
 | `Model` | which queue (model) the request belongs to |
 | `User` / `Key` / `Session` | who sent it; the header cell of the column matching `QUEUE_GROUP_BY` is shaded differently - rows are not tinted; session ids are shown as a SHA-256 hash |
-| `State` | `running` (holds a slot) / `waiting` / `parked` (the client dropped, the numbered place is held for an identical retry until `QUEUE_PARK_TTL` expires) |
-| `Time` | running: how long it has been in work; waiting: how long it has been in the queue (`m:ss`) |
+| `State` | `running` (holds a slot) / `free` (an idle slot of that model, drawn so the free capacity is visible at a glance) / `waiting` / `parked` (the client dropped, the numbered place is held for an identical retry until `QUEUE_PARK_TTL` expires) |
+| `Time` | running: how long it has been in work; waiting: how long it has been in the queue (`m:ss`); free rows have none |
 
 Models in `QUEUE_SKIP_MODELS` bypass the queue and never appear on the page.
 
@@ -43,13 +46,14 @@ Models in `QUEUE_SKIP_MODELS` bypass the queue and never appear on the page.
 
 The last `QUEUE_HISTORY_LIMIT` completed requests. This table is a log, so
 nothing is highlighted in it: its columns are not queue positions.
+A column whose every value is blank is not drawn at all.
 
 | Column | Meaning |
 |---|---|
 | `Time` | when the request finished (browser clock) |
 | `Wait` | seconds waiting for a slot (`0` = got one immediately) |
 | `Work` | seconds holding the slot (stream: until the last chunk was delivered) |
-| `Passed ahead`: `passed` | how many requests took a slot while this one waited for it |
+| `Passed`: `passed` | how many requests took a slot while this one waited for it |
 | `Strm` | streaming request (`stream: true`) |
 | `Tokens`: `prompt` / `answer` | prompt size and answer length as counted by the backend |
 | `Speed, t/s`: `prefill` / `decode` | how fast the backend read the prompt and wrote the answer; empty for backends that do not report timings (Strata `timings` does) |

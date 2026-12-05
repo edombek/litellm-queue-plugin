@@ -20,8 +20,8 @@ State lives in the memory of one proxy process, so the proxy runs with
 - one queue per queued model (`QUEUE_MODELS` / `QUEUE_SKIP_MODELS`),
   `QUEUE_CAPACITY` slots - never more than N requests at the backend;
 - the queue groups by **user** (or key / session, `QUEUE_GROUP_BY`): at most
-  one in-flight request per group, so a user's own requests start in the order
-  they were sent;
+  one in-flight request per group by default (`QUEUE_ONE_PER_GROUP=0` lifts
+  it), so a user's own requests start in the order they were sent;
 - between groups the order rotates by **last success**: a success moves a group
   to the tail, an error leaves the position unchanged, and groups without any
   success yet stand before all the served ones;
