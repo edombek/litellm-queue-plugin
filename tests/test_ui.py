@@ -132,6 +132,88 @@ async def test_row_order_running_then_numbered_then_parked():
 
 
 @pytest.mark.asyncio
+async def test_two_models_draw_free_slots_and_number_separately():
+    """Queues stay separate on the page: each model draws its own free-slot
+    rows and numbers its own waiters from 1 - one model's state never shifts
+    another model's rows."""
+    a = FairScheduler(capacity=2)      # the rule holds alice's second chat
+    b = FairScheduler(capacity=1)      # back, so model-a shows a free slot
+    hold_a = asyncio.create_task(
+        a.acquire("alice", {"user": "alice", "session": "chat-1"}))
+    await asyncio.sleep(0.05)
+    wait_a = asyncio.create_task(
+        a.acquire("alice", {"user": "alice", "session": "chat-2"}))
+    hold_b = asyncio.create_task(b.acquire("bob", {"user": "bob"}))
+    await asyncio.sleep(0.05)
+    wait_b = asyncio.create_task(b.acquire("dave", {"user": "dave"}))
+    await asyncio.sleep(0.05)
+
+    app = create_app(lambda: {"model-a": a, "model-b": b})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ui") as c:
+        data = (await c.get("/queue/stats")).json()
+    for t in (hold_a, wait_a, hold_b, wait_b):
+        t.cancel()
+    await asyncio.gather(hold_a, wait_a, hold_b, wait_b,
+                         return_exceptions=True)
+
+    assert [(m["model"], m["capacity"], m["inflight"], m["pending"])
+            for m in data["models"]] == [
+        ("model-a", 2, 1, 1), ("model-b", 1, 1, 1)]
+    # running across models first, then model-a's single free slot, then
+    # each model's waiters numbered within their own queue
+    assert [(r["model"], r["state"], r["user"], r["pos"])
+            for r in data["rows"]] == [
+        ("model-a", "running", "alice", None),
+        ("model-b", "running", "bob", None),
+        ("model-a", "free", "", None),
+        ("model-a", "waiting", "alice", 1),
+        ("model-b", "waiting", "dave", 1),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_same_user_in_two_queues_is_predicted_per_queue():
+    """Alice holds a slot on model-a and waits on model-b at the same time:
+    each queue simulates its own line, so on model-b she starts right after
+    bob - her model-a request does not block her there."""
+    a = FairScheduler(capacity=1)
+    b = FairScheduler(capacity=1)
+    hold_a = asyncio.create_task(a.acquire("alice", {"user": "alice"}))
+    await asyncio.sleep(0.05)
+    wait_a1 = asyncio.create_task(a.acquire("carol", {"user": "carol"}))
+    await asyncio.sleep(0.05)
+    wait_a2 = asyncio.create_task(a.acquire("erin", {"user": "erin"}))
+    hold_b = asyncio.create_task(b.acquire("bob", {"user": "bob"}))
+    await asyncio.sleep(0.05)
+    wait_b1 = asyncio.create_task(b.acquire("alice", {"user": "alice"}))
+    await asyncio.sleep(0.05)
+    wait_b2 = asyncio.create_task(b.acquire("dave", {"user": "dave"}))
+    await asyncio.sleep(0.05)
+
+    app = create_app(lambda: {"model-a": a, "model-b": b})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ui") as c:
+        data = (await c.get("/queue/stats")).json()
+    tasks = (hold_a, wait_a1, wait_a2, hold_b, wait_b1, wait_b2)
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert [(r["model"], r["state"], r["user"], r["pos"])
+            for r in data["rows"]] == [
+        ("model-a", "running", "alice", None),
+        ("model-b", "running", "bob", None),
+        # model-a is full: its waiters number within model-a only
+        ("model-a", "waiting", "carol", 1),
+        ("model-a", "waiting", "erin", 2),
+        # model-b: alice's model-a slot is invisible here - she is next
+        ("model-b", "waiting", "alice", 1),
+        ("model-b", "waiting", "dave", 2),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_parked_position_keeps_its_number():
     """A waiter whose client dropped keeps its place in line: it shows up as
     parked AND with the number of the position it is holding."""
