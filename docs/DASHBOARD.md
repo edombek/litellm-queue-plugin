@@ -25,9 +25,10 @@ per queued model, and the identity the queue is built on (`QUEUE_GROUP_BY`).
 ## Live table
 
 Current requests, one list across all queues: **every running request first**
-(whatever model it belongs to - with `QUEUE_ONE_PER_GROUP=0` one user can
-hold several slots and show several running rows), then that model's
-**free slots**, then the waiters **in predicted start order** (the page runs
+(whatever model it belongs to - with `QUEUE_MAX_PARALLEL_PER_GROUP` above
+1 one user can hold several slots and show several running rows), then that
+model's **free slots**, then the waiters **in predicted start order** (the
+page runs
 the same ordering logic as the dispatcher, so the prediction is not a
 guess), then parked positions at the bottom. A column whose every value is
 blank is not drawn at all.

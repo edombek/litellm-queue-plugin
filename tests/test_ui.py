@@ -214,6 +214,42 @@ async def test_same_user_in_two_queues_is_predicted_per_queue():
 
 
 @pytest.mark.asyncio
+async def test_prediction_holds_a_capped_group_back():
+    """With QUEUE_MAX_PARALLEL_PER_GROUP=2 a group holding two slots does
+    not take the next free one: its third waiter is predicted behind the
+    other groups' waiters - the simulator knows the cap, not just the
+    boolean 'is it running at all'."""
+    sched = FairScheduler(capacity=4, max_per_group=2)
+    tasks = []
+    for who, s in (("alice", "c1"), ("alice", "c2"),
+                   ("bob", "c1"), ("bob", "c2")):
+        tasks.append(asyncio.create_task(
+            sched.acquire(who, {"user": who, "session": s})))
+        await asyncio.sleep(0.05)
+    tasks.append(asyncio.create_task(          # queue full: carol waits
+        sched.acquire("carol", {"user": "carol"})))
+    await asyncio.sleep(0.05)
+    tasks.append(asyncio.create_task(          # alice's cap blocks her third
+        sched.acquire("alice", {"user": "alice", "session": "c3"})))
+    await asyncio.sleep(0.05)
+
+    app = create_app(lambda: {"model-a": sched})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ui") as c:
+        data = (await c.get("/queue/stats")).json()
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert len([r for r in data["rows"] if r["state"] == "running"]) == 4
+    waiters = [(r["user"], r["pos"]) for r in data["rows"]
+               if r["state"] == "waiting"]
+    # carol takes a slot the moment any running request finishes; alice's
+    # capped third chat only after one of HER two releases
+    assert waiters == [("carol", 1), ("alice", 2)]
+
+
+@pytest.mark.asyncio
 async def test_parked_position_keeps_its_number():
     """A waiter whose client dropped keeps its place in line: it shows up as
     parked AND with the number of the position it is holding."""

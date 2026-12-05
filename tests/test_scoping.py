@@ -13,6 +13,15 @@ from collections import deque
 
 import pytest
 
+# every queue-related env the handler reads; the fixture clears them before
+# each build so repeated make_handler() calls in one test stay independent
+_QUEUE_ENV_KEYS = (
+    "QUEUE_MODELS", "QUEUE_SKIP_MODELS", "QUEUE_MODEL_CAPACITY",
+    "QUEUE_GROUP_BY", "QUEUE_ONE_PER_GROUP",
+    "QUEUE_MAX_PARALLEL_PER_GROUP", "QUEUE_HISTORY_LIMIT",
+    "QUEUE_PARK_TTL", "QUEUE_CSV_LOG", "QUEUE_BACKEND_STATS_URL",
+)
+
 
 @pytest.fixture()
 def make_handler(monkeypatch):
@@ -21,6 +30,8 @@ def make_handler(monkeypatch):
     def _make(**env):
         defaults = {"QUEUE_CAPACITY": "2", "QUEUE_MAX_PENDING": "4",
                     "QUEUE_WAIT_TIMEOUT": "5", "QUEUE_UI_PORT": "0"}
+        for k in _QUEUE_ENV_KEYS:
+            monkeypatch.delenv(k, raising=False)
         for k, v in {**defaults, **env}.items():
             monkeypatch.setenv(k, v)
         mod = importlib.import_module("fair_queue.fair_queue_plugin")
@@ -29,9 +40,7 @@ def make_handler(monkeypatch):
 
     yield _make
     # restore the canonical module state after reloads
-    for k in ("QUEUE_MODELS", "QUEUE_SKIP_MODELS", "QUEUE_MODEL_CAPACITY",
-              "QUEUE_GROUP_BY", "QUEUE_ONE_PER_GROUP", "QUEUE_HISTORY_LIMIT",
-              "QUEUE_PARK_TTL", "QUEUE_CSV_LOG", "QUEUE_BACKEND_STATS_URL"):
+    for k in _QUEUE_ENV_KEYS:
         monkeypatch.delenv(k, raising=False)
     mod = importlib.import_module("fair_queue.fair_queue_plugin")
     importlib.reload(mod)
@@ -147,16 +156,23 @@ def test_group_by_key(make_handler):
     assert h._group_of(j1, {}, "r4") != h._group_of(j2, {}, "r5")
 
 
-def test_one_per_group_flag(make_handler):
-    """QUEUE_ONE_PER_GROUP reaches the scheduler; anything unparseable keeps
-    the default (one in-flight request per group)."""
-    assert make_handler().one_per_group is True
-    assert make_handler(QUEUE_ONE_PER_GROUP="1").one_per_group is True
-    assert make_handler(QUEUE_ONE_PER_GROUP="0").one_per_group is False
-    assert make_handler(QUEUE_ONE_PER_GROUP="false").one_per_group is False
-    assert make_handler(QUEUE_ONE_PER_GROUP="garbage").one_per_group is True
-    h = make_handler(QUEUE_ONE_PER_GROUP="0")
-    assert h._scheduler_for("model-a").one_per_group is False
+def test_max_per_group_setting(make_handler):
+    """QUEUE_MAX_PARALLEL_PER_GROUP reaches the scheduler (0 = no cap);
+    anything unparseable keeps the default of 1. The legacy boolean
+    QUEUE_ONE_PER_GROUP still works when the new variable is absent, and
+    the new variable wins when both are set."""
+    assert make_handler().max_per_group == 1
+    assert make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="2").max_per_group == 2
+    assert make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="0").max_per_group == 0
+    assert make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="garbage").max_per_group == 1
+    assert make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="-3").max_per_group == 1
+    assert make_handler(QUEUE_ONE_PER_GROUP="1").max_per_group == 1
+    assert make_handler(QUEUE_ONE_PER_GROUP="0").max_per_group == 0
+    both = make_handler(QUEUE_ONE_PER_GROUP="0",
+                        QUEUE_MAX_PARALLEL_PER_GROUP="2")
+    assert both.max_per_group == 2
+    h = make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="2")
+    assert h._scheduler_for("model-a").max_per_group == 2
 
 
 def test_group_by_session(make_handler):

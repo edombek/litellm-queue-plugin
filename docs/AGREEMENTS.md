@@ -17,7 +17,7 @@ single proxy process, so `--num_workers 1` is mandatory.
 | Models to queue | `QUEUE_MODELS` (default `*` = all) | env |
 | Models bypassing the queue | `QUEUE_SKIP_MODELS` (wins over `*`) | env |
 | Queue identity (what the FIFO and the in-flight rule apply to) | `QUEUE_GROUP_BY`: `user` (default) / `key` / `session` | env |
-| One in-flight request per group | `QUEUE_ONE_PER_GROUP` (default 1; 0 lifts the rule) | env |
+| In-flight requests per group | `QUEUE_MAX_PARALLEL_PER_GROUP` (default 1; 0 = no cap) | env |
 | Max waiters in the queue | `QUEUE_MAX_PENDING` (default 64) | env |
 | Max wait for a slot, seconds | `QUEUE_WAIT_TIMEOUT` (default 900) | env |
 | Queue position survives client disconnect, seconds | `QUEUE_PARK_TTL` (default 120, 0 = off) | env |
@@ -39,14 +39,14 @@ single proxy process, so `--num_workers 1` is mandatory.
    (`session_id` from request metadata; per-call id when absent).
 1. **Capacity = the model's slots.** Never more than N requests to that
    model's backend at once.
-2. **One group holds at most one in-flight request** (the default;
-   `QUEUE_ONE_PER_GROUP=0` lifts it). Hence strict FIFO inside a group: its
-   second request does not start until the first one finishes. Without this
-   rule, per-group request order could not be guaranteed as soon as N>1.
-   With the rule lifted, one group's pile-up may take all the free slots -
-   its own requests still start in arrival order, and rules 3-5 are
-   unchanged: newcomers still stand ahead of served users, so other requests
-   keep finding places in the queue in front of the busy group.
+2. **One group holds at most `QUEUE_MAX_PARALLEL_PER_GROUP` in-flight
+   requests** (default 1; 0 lifts the cap). Hence strict FIFO inside a
+   group: its requests start in arrival order - one at a time under the
+   default cap, up to the cap at a time above it. With the cap lifted, one
+   group's pile-up may take all the free slots - its own requests still
+   start in arrival order, and rules 3-5 are unchanged: newcomers still
+   stand ahead of served users, so other requests keep finding places in
+   the queue in front of the busy group.
 3. **The queue between groups** is ordered by the last SUCCESS time (the
    oldest success sits closest to the head):
    - success (`✓`) — the user moves to the tail of the queue;
@@ -56,8 +56,9 @@ single proxy process, so `--num_workers 1` is mandatory.
 4. **Newcomers** (no success yet, "last_success = -inf") stand before all
    served users; among themselves **in first-request arrival order**.
 5. When a slot frees, the dispatcher takes the head of the queue among the
-   groups that have a waiting request and nothing in flight (the default);
-   with `QUEUE_ONE_PER_GROUP=0` a group that already runs requests stays
+   groups that have a waiting request and hold fewer than
+   `QUEUE_MAX_PARALLEL_PER_GROUP` requests in flight (the default: one);
+   with the cap lifted (0) a group that already runs requests stays
    eligible and may take the next free slot as well.
 6. **A client disconnect does not throw the request to the tail, and a
    retry never queues twice.** The same request (body fingerprint: model

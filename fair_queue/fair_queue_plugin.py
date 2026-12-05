@@ -137,11 +137,23 @@ class FairQueueHandler(CustomLogger):
             )
             group_by = "user"
         self.group_by = group_by
-        # rule 2 of AGREEMENTS: a group holds at most one in-flight request.
-        # QUEUE_ONE_PER_GROUP=0 lifts it: one person's several chats may take
-        # all the slots, while the order between groups (newcomers first,
-        # rotation by last success) is unchanged
-        self.one_per_group = _env_flag("QUEUE_ONE_PER_GROUP", True)
+        # rule 2: how many requests one queue group may hold in flight at
+        # once per model (QUEUE_MAX_PARALLEL_PER_GROUP; 0 = no cap - a group
+        # with several chats may take all the slots). Its own requests still
+        # start in arrival order, and the order between groups (newcomers
+        # first, rotation by last success) is unchanged.
+        # legacy: the boolean QUEUE_ONE_PER_GROUP still works when the new
+        # variable is absent (1 -> cap 1, 0 -> no cap)
+        _mpg_raw = os.getenv("QUEUE_MAX_PARALLEL_PER_GROUP", "").strip()
+        if _mpg_raw:
+            try:
+                _mpg = int(_mpg_raw)
+            except ValueError:
+                _mpg = 1
+            self.max_per_group = _mpg if _mpg >= 0 else 1
+        else:
+            self.max_per_group = (1 if _env_flag("QUEUE_ONE_PER_GROUP", True)
+                                  else 0)
         # seconds a queue position survives its caller (client disconnect);
         # an identical retry reattaches to the parked position. 0 disables.
         park = _env_int("QUEUE_PARK_TTL", 120)
@@ -189,7 +201,7 @@ class FairQueueHandler(CustomLogger):
                 max_pending=self.max_pending,
                 wait_timeout=self.wait_timeout,
                 park_ttl=self.park_ttl,
-                one_per_group=self.one_per_group,
+                max_per_group=self.max_per_group,
             )
             self.schedulers[model] = sched
         return sched

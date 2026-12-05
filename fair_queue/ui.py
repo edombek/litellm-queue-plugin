@@ -300,15 +300,16 @@ connect();
 def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
     """Predict the real start order of the waiting requests.
 
-    The queue is a list of USERS and, while QUEUE_ONE_PER_GROUP holds (the
-    default), the dispatcher skips a user that is already running, so the
-    waiters of a busy user actually start AFTER the waiters of users queued
-    behind them. With the rule lifted a running user stays eligible: its
-    backlog can take the next free slot right away. The simulation replays
-    the dispatch loop on the snapshot: scan users in queue order, take the
-    first eligible one that has waiters; when no slot is free assume the
-    oldest running request finishes successfully - it moves that user to
-    the tail (fair rotation) and frees the slot.
+    The queue is a list of USERS and, while QUEUE_MAX_PARALLEL_PER_GROUP
+    caps a group below the free capacity (the default: one request per
+    group), the dispatcher skips a user that already holds its maximum, so
+    the waiters of a busy user actually start AFTER the waiters of users
+    queued behind them. With the cap lifted (0) a running user stays
+    eligible: its backlog can take the next free slot right away. The
+    simulation replays the dispatch loop on the snapshot: scan users in
+    queue order, take the first eligible one that has waiters; when no slot
+    is free assume the oldest running request finishes successfully - it
+    moves that user to the tail (fair rotation) and frees the slot.
 
     Returns [(user, index-in-that-user's-waiting_detail), ...] in the
     predicted start order.  include_parked also lines up parked positions:
@@ -320,7 +321,7 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
     waiters = {name: list(range(len(u["waiting_detail"])))
                for name, u in users.items()}
     running = {name: len(u["running"]) for name, u in users.items()}
-    one_per_group = snap.get("one_per_group", True)
+    max_per_group = snap.get("max_per_group", 1)
     inflight, capacity = snap["inflight"], snap["capacity"]
 
     # running requests finish oldest-start first; each started request
@@ -337,7 +338,7 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
         while inflight < capacity:
             pick, wi = None, None
             for n in order:
-                if one_per_group and running[n]:
+                if max_per_group and running[n] >= max_per_group:
                     continue
                 # parked positions cannot start until reattached/expired,
                 # but they do keep their place in line

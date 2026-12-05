@@ -264,10 +264,10 @@ async def test_passed_counts_requests_accepted_while_waiting():
 
 
 @pytest.mark.asyncio
-async def test_one_per_group_off_a_group_takes_all_slots():
-    """QUEUE_ONE_PER_GROUP off: one group's pile-up fills the queue - its
-    own requests still start in arrival order (strict FIFO inside)."""
-    sched = FairScheduler(capacity=2, one_per_group=False)
+async def test_cap_zero_a_group_takes_all_slots():
+    """QUEUE_MAX_PARALLEL_PER_GROUP=0: one group's pile-up fills the queue -
+    its own requests still start in arrival order (strict FIFO inside)."""
+    sched = FairScheduler(capacity=2, max_per_group=0)
     log = []
     t = [await _spawn(sched, log, "U", 0.05),    # both slots at once
          await _spawn(sched, log, "U", 0.05),
@@ -277,11 +277,11 @@ async def test_one_per_group_off_a_group_takes_all_slots():
 
 
 @pytest.mark.asyncio
-async def test_one_per_group_off_newcomer_still_takes_the_next_slot():
-    """With the rule lifted the order between groups is unchanged: a
+async def test_cap_zero_newcomer_still_takes_the_next_slot():
+    """With the cap lifted the order between groups is unchanged: a
     newcomer stands ahead of the served group and takes the slot that
     frees first - even while that group holds every slot."""
-    sched = FairScheduler(capacity=2, one_per_group=False)
+    sched = FairScheduler(capacity=2, max_per_group=0)
     log = []
     first = await _spawn(sched, log, "U", 0.02)  # U earns its first success
     await asyncio.gather(first)
@@ -292,6 +292,30 @@ async def test_one_per_group_off_newcomer_still_takes_the_next_slot():
     assert snap["order"] == ["C", "U"]           # newcomers stand ahead
     await asyncio.gather(*t)
     assert [e[1] for e in log if e[0] == "start"] == ["U", "U", "U", "C"]
+
+
+@pytest.mark.asyncio
+async def test_cap_two_holds_a_group_back_below_capacity():
+    """QUEUE_MAX_PARALLEL_PER_GROUP=2: a group's pile-up holds at most two
+    slots even with free capacity - its third request waits while OTHER
+    groups (which stand ahead as newcomers) are served."""
+    sched = FairScheduler(capacity=4, max_per_group=2)
+    log = []
+    first = await _spawn(sched, log, "U", 0.02)  # U earns its first success
+    await asyncio.gather(first)
+    t = [await _spawn(sched, log, "U", 0.05),    # two run (the cap)...
+         await _spawn(sched, log, "U", 0.05),
+         await _spawn(sched, log, "U", 0.05),    # ...the third waits
+         await _spawn(sched, log, "C", 0.01)]    # newcomer: takes a slot
+    snap = sched.snapshot()
+    u = next(x for x in snap["users"] if x["user"] == "U")
+    c = next(x for x in snap["users"] if x["user"] == "C")
+    assert u["inflight"] == 2 and len(u["running"]) == 2  # capped, not 3
+    assert c["inflight"] == 1 and u["waiting"] == 1
+    await asyncio.gather(*t)
+    starts = [e[1] for e in log if e[0] == "start"]
+    assert starts[1:4] == ["U", "U", "C"]   # the newcomer ahead of the cap
+    assert starts[-1] == "U"                # the third starts after a release
 
 
 # --------------------------------------------------- parked positions (reconnect)

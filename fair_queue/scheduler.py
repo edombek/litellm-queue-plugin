@@ -2,10 +2,10 @@
 
 Rules (see AGREEMENTS.md):
   * `capacity` slots in total;
-  * at most ONE in-flight request per user by default (`one_per_group`);
-    when it is off a group may hold several slots at once, but its own
-    requests still start in arrival order -> strict FIFO order inside a
-    user;
+  * at most `max_per_group` in-flight requests per user (default 1, i.e.
+    `QUEUE_MAX_PARALLEL_PER_GROUP`); 0 lifts the cap - a group may then hold
+    several slots at once. Either way its own requests still start in
+    arrival order -> strict FIFO order inside a user;
   * users in the global queue are ordered by their last SUCCESS time
     (oldest success -> closest to the head); a success moves the user to the
     tail, an error leaves the position unchanged;
@@ -51,10 +51,12 @@ class FairScheduler:
         max_pending: Optional[int] = None,
         wait_timeout: Optional[float] = None,
         park_ttl: Optional[float] = None,
-        one_per_group: bool = True,
+        max_per_group: int = 1,
     ) -> None:
         if capacity < 1:
             raise ValueError("capacity must be >= 1")
+        if max_per_group < 0:
+            raise ValueError("max_per_group must be >= 0 (0 = unlimited)")
         self.capacity = capacity
         self.max_pending = max_pending
         self.wait_timeout = wait_timeout
@@ -62,10 +64,11 @@ class FairScheduler:
         # an identical retry reattaches and continues from the same place.
         # None = never park (positions are dropped on cancel).
         self.park_ttl = park_ttl
-        # rule 2 of the queue: a group holds at most one in-flight request;
-        # one_per_group=False lifts it - a group with several chats may take
-        # all the free slots, its own requests still starting in arrival order
-        self.one_per_group = one_per_group
+        # rule 2 of the queue: a group holds at most max_per_group in-flight
+        # requests (QUEUE_MAX_PARALLEL_PER_GROUP); 0 lifts the cap - a group
+        # with several chats may then take all the free slots. Either way its
+        # own requests still start in arrival order
+        self.max_per_group = max_per_group
 
         # Ordering invariant of self._order:
         #   newcomers (ever_succeeded=False) first, in arrival order,
@@ -155,7 +158,8 @@ class FairScheduler:
                         continue
                     break
                 if st.waiters and st.waiters[0].get("parked_at") is None \
-                        and (not self.one_per_group or st.inflight == 0):
+                        and (self.max_per_group == 0
+                             or st.inflight < self.max_per_group):
                     target = (user, st)
                     break
             if target is None:
@@ -321,7 +325,7 @@ class FairScheduler:
             "inflight": self._inflight,
             "pending": self._pending,
             "capacity": self.capacity,
-            "one_per_group": self.one_per_group,
+            "max_per_group": self.max_per_group,
             "order": [u["user"] for u in users],
             "users": users,
         }
