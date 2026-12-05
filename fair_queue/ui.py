@@ -194,7 +194,7 @@ function render(d) {
       "</td><td data-col=session>" + esc(r.session) +
       "</td><td data-col=state class=" + (r.state === "running" ? "run>running"
         : r.state === "parked" ? "wait>parked" : "wait>waiting") +
-      "></td><td data-col=time>" + fmt(r.seconds) +
+      "</td><td data-col=time>" + fmt(r.seconds) +
       "</td></tr>";
   }).join("");
   const hist = d.history || [];
