@@ -141,6 +141,12 @@ class FairQueueHandler(CustomLogger):
             self.max_per_group = _mpg if _mpg >= 0 else 1
         else:
             self.max_per_group = 1
+        # a slot held this long without completing gets a warning log and a
+        # dashboard flag: such a request is usually stuck outside the backend
+        # (see the 2026-12-09 incident), and silence made it hard to see
+        self.stuck_after = float(_env_int("QUEUE_STUCK_WARN_S", 900))
+        self._stuck_warned: set = set()
+        self._backend_live: dict = {}
         # seconds a queue position survives its caller (client disconnect);
         # an identical retry reattaches to the parked position. 0 disables.
         park = _env_int("QUEUE_PARK_TTL", 120)
@@ -410,7 +416,8 @@ class FairQueueHandler(CustomLogger):
                                    "max_per_group": self.max_per_group,
                                    "max_pending": self.max_pending,
                                    "wait_timeout": self.wait_timeout,
-                                   "park_ttl": self.park_ttl}),
+                                   "park_ttl": self.park_ttl},
+                           stuck_after=self.stuck_after),
                 host="0.0.0.0",
                 port=port,
                 log_level="warning",
@@ -446,7 +453,9 @@ class FairQueueHandler(CustomLogger):
                 async with httpx.AsyncClient(timeout=3) as client:
                     resp = await client.get(self.stats_url, headers=headers)
                     resp.raise_for_status()
-                    rows = (resp.json() or {}).get("requests") or []
+                    payload = resp.json() or {}
+                rows = payload.get("requests") or []
+                self._backend_live = payload.get("live") or {}
                 now = time.time()
                 for row in rows:
                     rid = str(row.get("id") or row.get("request_id") or "")
@@ -464,8 +473,34 @@ class FairQueueHandler(CustomLogger):
                                  if now - v["end"] < 300}
             except Exception as exc:   # these numbers are a nice-to-have
                 logger.debug("fair_queue: backend stats unavailable: %s", exc)
+            self._scan_stuck()
             self._csv_flush()
             await asyncio.sleep(self.stats_every)
+
+    def _scan_stuck(self) -> None:
+        """Warn about slots held far longer than real work takes: such a
+        request is usually stuck outside the backend, and on 2026-12-09 the
+        silence around it was what made it hard to see.  Logs once per
+        five-minute step of the held time, with the backend's own state."""
+        live = self._backend_live
+        desc = ("backend live: " + str(live.get("state", "?"))
+                if live else "backend live: unknown")
+        for model, sched in self.schedulers.items():
+            for u in sched.snapshot()["users"]:
+                for r in u["running"]:
+                    sec = r.get("elapsed") or 0
+                    if sec < self.stuck_after:
+                        continue
+                    info = r.get("info") or {}
+                    key = (model, info.get("session", ""), int(sec // 300))
+                    if key in self._stuck_warned:
+                        continue
+                    self._stuck_warned.add(key)
+                    logger.warning(
+                        "fair_queue: slot held %.0fs without completing: "
+                        "model=%s user=%s session=%s (%s)",
+                        sec, model, info.get("user") or u["user"],
+                        info.get("session", "?"), desc)
 
     def _attach_backend_stats(self) -> None:
         """Join history rows to backend numbers: same prompt/completion token

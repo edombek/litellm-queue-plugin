@@ -3,6 +3,7 @@ per-model capacity overrides."""
 
 import asyncio
 import importlib
+import logging
 import os
 import hashlib
 import re
@@ -19,7 +20,38 @@ _QUEUE_ENV_KEYS = (
     "QUEUE_MODELS", "QUEUE_SKIP_MODELS", "QUEUE_MODEL_CAPACITY",
     "QUEUE_GROUP_BY", "QUEUE_MAX_PARALLEL_PER_GROUP", "QUEUE_HISTORY_LIMIT",
     "QUEUE_PARK_TTL", "QUEUE_CSV_LOG", "QUEUE_BACKEND_STATS_URL",
+    "QUEUE_STUCK_WARN_S",
 )
+
+
+class _FakeSched:
+    """A snapshot with a single long-running row, for the stuck warning."""
+
+    def snapshot(self):
+        return {"capacity": 2, "inflight": 1, "max_per_group": 1,
+                "order": ["alice"],
+                "users": [{"user": "alice", "succeeded": False,
+                           "inflight": 1, "waiting": 0,
+                           "running": [{"info": {"user": "alice",
+                                                 "session": "c1"},
+                                        "elapsed": 2000.0}],
+                           "waiting_detail": []}]}
+
+
+def test_scan_stuck_warns_once_per_step(make_handler, caplog):
+    """A slot held past QUEUE_STUCK_WARN_S is warned about - with the
+    backend's own state - and not again within the same five-minute step."""
+    h = make_handler(QUEUE_STUCK_WARN_S="900")
+    h._backend_live = {"state": "idle"}
+    h.schedulers["model-a"] = _FakeSched()
+    with caplog.at_level(logging.WARNING):
+        h._scan_stuck()
+        h._scan_stuck()
+    warns = [r.getMessage() for r in caplog.records
+             if "slot held" in r.getMessage()]
+    assert len(warns) == 1
+    assert "backend live: idle" in warns[0]
+    assert "session=c1" in warns[0]
 
 
 @pytest.fixture()

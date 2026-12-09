@@ -28,6 +28,12 @@ the **active queue limits**: the identity the queue is built on
 timeout (`QUEUE_WAIT_TIMEOUT`) and how long a dropped client keeps its place
 (`QUEUE_PARK_TTL`).
 
+If a running row is held longer than `QUEUE_STUCK_WARN_S` (default 900 s),
+a warning appears above the table naming the rows and their hold time: a
+slot that old is usually stuck outside the backend rather than slowly
+working. The plugin also logs it once per five-minute step, together with
+the backend's own live state.
+
 ## Live table
 
 Current requests, one list across all queues: **every running request first**

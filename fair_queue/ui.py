@@ -48,6 +48,7 @@ _PAGE = """<!doctype html>
   h1 { font-size: 1.1rem; font-weight: 600; }
   #summary { color: #8b949e; margin-bottom: .35rem; }
   #limits { color: #8b949e; margin-bottom: 1rem; font-size: .85rem; }
+  #stuck { color: #d29922; margin-bottom: .6rem; display: none; }
   table { border-collapse: collapse; width: 100%; max-width: 1800px; }
   th, td { text-align: left; padding: .3rem .55rem;
            border-bottom: 1px solid #21262d;
@@ -97,6 +98,7 @@ _PAGE = """<!doctype html>
 <h1>LiteLLM request queue</h1>
 <div id="summary">connecting...</div>
 <div id="limits"></div>
+<div id="stuck"></div>
 <table id="live">
   <thead><tr><th data-col=pos class=ha title="predicted start position inside that model's queue (each queued model numbers its own line); a parked row keeps its place, so its number applies once the retry reattaches">#</th>
              <th data-col=model class=hb>Model</th><th data-col=user id="th-user" class="ha" title="queue identity (its header cell is marked)">User</th>
@@ -201,6 +203,18 @@ function render(d) {
       ? "a dropped client keeps its place " + lim.park_ttl + " s"
       : "dropped clients lose their place");
     limEl.textContent = "Active limits · " + parts.join(" · ");
+  }
+  // slots held far longer than real work takes: probably stuck outside the
+  // backend - say so instead of letting a row age in silence
+  const stuck = d.stuck || [];
+  const stEl = document.getElementById("stuck");
+  if (stuck.length) {
+    stEl.style.display = "";
+    stEl.textContent = "⚠ held too long: " + stuck
+      .map((s) => s.user + " (" + s.model + ") " + fmt(s.seconds))
+      .join(", ") + " - check the backend is working on them";
+  } else {
+    stEl.style.display = "none";
   }
   // the queue identity is marked in the live table's header cell only: no
   // tint over the rows, and none at all in the history (a log, not a queue)
@@ -468,13 +482,15 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
 def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                group_by: str = "user",
                history_provider: Optional[Callable[[], list[dict]]] = None,
-               limits: Optional[dict] = None
+               limits: Optional[dict] = None,
+               stuck_after: float = 0.0
                ) -> FastAPI:
     """schedulers_provider returns {model_name: FairScheduler} on each call;
     group_by is the active QUEUE_GROUP_BY mode (shown/highlighted);
     history_provider returns completed requests, newest first; limits is the
     active queue settings dict shown above the live table (group identity,
-    per-group in-flight cap, waiting cap, wait timeout, park TTL)."""
+    per-group in-flight cap, waiting cap, wait timeout, park TTL);
+    stuck_after flags running rows held longer than that many seconds."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     def stats() -> dict:
@@ -522,8 +538,17 @@ def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                     "err": h.get("err"),
                     "age": round(now - h.get("ts", now), 1),
                 })
+        stuck = []
+        if stuck_after > 0:
+            for r in rows:
+                if (r["state"] == "running"
+                        and (r["seconds"] or 0) > stuck_after):
+                    stuck.append({"model": r["model"], "user": r["user"],
+                                  "session": r["session"],
+                                  "seconds": r["seconds"]})
         return {"models": models, "rows": rows, "history": history,
-                "group_by": group_by, "limits": limits, "ts": now}
+                "group_by": group_by, "limits": limits, "stuck": stuck,
+                "ts": now}
 
     @app.get("/queue")
     async def page() -> HTMLResponse:

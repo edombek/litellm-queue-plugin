@@ -280,6 +280,43 @@ def test_page_draws_the_limits_line_above_the_table():
 
 
 @pytest.mark.asyncio
+async def test_stats_flag_rows_held_too_long():
+    """A running row held past stuck_after is reported in `stuck` so the
+    page can warn about it; below the threshold, or with the check off,
+    the field stays empty."""
+    sched = _FakeSched(2000.0)
+    app = create_app(lambda: {"model-a": sched}, stuck_after=900)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ui") as c:
+        data = (await c.get("/queue/stats")).json()
+    assert data["stuck"] == [{"model": "model-a", "user": "alice",
+                              "session": _hash("c1"), "seconds": 2000.0}]
+    app2 = create_app(lambda: {"model-a": sched})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app2),
+                                 base_url="http://ui") as c:
+        assert (await c.get("/queue/stats")).json()["stuck"] == []
+
+
+class _FakeSched:
+    """A snapshot with a single long-running row, for the stuck warning."""
+
+    def __init__(self, elapsed):
+        self._snap = {
+            "capacity": 2, "inflight": 1, "pending": 0, "max_per_group": 1,
+            "order": ["alice"],
+            "users": [{"user": "alice", "succeeded": False, "inflight": 1,
+                       "waiting": 0,
+                       "running": [{"info": {"user": "alice",
+                                             "session": "c1"},
+                                    "elapsed": elapsed}],
+                       "waiting_detail": []}],
+        }
+
+    def snapshot(self):
+        return self._snap
+
+
+@pytest.mark.asyncio
 async def test_parked_position_keeps_its_number():
     """A waiter whose client dropped keeps its place in line: it shows up as
     parked AND with the number of the position it is holding."""
