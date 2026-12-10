@@ -26,7 +26,8 @@ the **active queue limits**: the identity the queue is built on
 (`QUEUE_MAX_PARALLEL_PER_GROUP`), the slots per model (`QUEUE_CAPACITY` /
 `QUEUE_MODEL_CAPACITY`), the waiting cap (`QUEUE_MAX_PENDING`), the wait
 timeout (`QUEUE_WAIT_TIMEOUT`) and how long a dropped client keeps its place
-(`QUEUE_PARK_TTL`).
+(`QUEUE_PARK_TTL`); with `QUEUE_MULTI_SLOTS_MAX_OCCUPIED` set it also states
+while a group may hold several slots (the queue no busier than that many).
 
 If a running row is held longer than `QUEUE_STUCK_WARN_S` (default 900 s),
 a warning appears above the table naming the rows and their hold time: a

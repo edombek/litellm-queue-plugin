@@ -47,6 +47,10 @@ single proxy process, so `--num_workers 1` is mandatory.
    start in arrival order, and rules 3-5 are unchanged: newcomers still
    stand ahead of served users, so other requests keep finding places in
    the queue in front of the busy group.
+   Doubling up is gated by `QUEUE_MULTI_SLOTS_MAX_OCCUPIED`: a group that
+   already holds a request may take another only while the whole queue is
+   no busier than that many occupied slots (checked at the moment of the
+   grant); unset = the gate is off.
 3. **The queue between groups** is ordered by the last SUCCESS time (the
    oldest success sits closest to the head):
    - success (`✓`) — the user moves to the tail of the queue;

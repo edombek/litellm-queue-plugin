@@ -295,6 +295,46 @@ async def test_cap_zero_newcomer_still_takes_the_next_slot():
 
 
 @pytest.mark.asyncio
+async def test_multi_slots_allowed_only_while_the_queue_is_light():
+    """QUEUE_MULTI_SLOTS_MAX_OCCUPIED=2: U doubles up while the queue is
+    light; V's second request waits while the whole queue is busier than
+    two slots and starts once releases bring it back to <= 2 busy."""
+    sched = FairScheduler(capacity=4, max_per_group=2, multi_max_occupied=2)
+    log = []
+    t = [await _spawn(sched, log, "U", 0.3),     # occ 0 -> 1
+         await _spawn(sched, log, "U", 0.3)]     # occ 1 <= 2: doubles up
+    await asyncio.sleep(STEP * 3)
+    snap = sched.snapshot()
+    u = next(x for x in snap["users"] if x["user"] == "U")
+    assert u["inflight"] == 2
+    t += [await _spawn(sched, log, "V", 0.3),    # occ 2: takes a slot
+          await _spawn(sched, log, "V", 0.1)]    # occ 3 > 2: must wait
+    await asyncio.sleep(STEP * 3)
+    snap = sched.snapshot()
+    v = next(x for x in snap["users"] if x["user"] == "V")
+    assert v["inflight"] == 1 and v["waiting"] == 1
+    assert [e[1] for e in log if e[0] == "start"] == ["U", "U", "V"]
+    await asyncio.gather(*t)
+    # a release calms the queue to <= 2 busy and V's second starts last
+    assert [e[1] for e in log if e[0] == "start"][-1] == "V"
+
+
+@pytest.mark.asyncio
+async def test_multi_slots_gate_zero_never_doubles():
+    """The gate at 0 refuses doubling even with a lifted per-group cap."""
+    sched = FairScheduler(capacity=4, max_per_group=0, multi_max_occupied=0)
+    log = []
+    t = [await _spawn(sched, log, "U", 0.3),
+         await _spawn(sched, log, "U", 0.3)]
+    await asyncio.sleep(STEP * 3)
+    snap = sched.snapshot()
+    u = next(x for x in snap["users"] if x["user"] == "U")
+    assert u["inflight"] == 1 and u["waiting"] == 1
+    await asyncio.gather(*t)
+    assert [e[1] for e in log if e[0] == "start"] == ["U", "U"]
+
+
+@pytest.mark.asyncio
 async def test_cap_two_holds_a_group_back_below_capacity():
     """QUEUE_MAX_PARALLEL_PER_GROUP=2: a group's pile-up holds at most two
     slots even with free capacity - its third request waits while OTHER

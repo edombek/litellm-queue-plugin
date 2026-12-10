@@ -20,7 +20,7 @@ _QUEUE_ENV_KEYS = (
     "QUEUE_MODELS", "QUEUE_SKIP_MODELS", "QUEUE_MODEL_CAPACITY",
     "QUEUE_GROUP_BY", "QUEUE_MAX_PARALLEL_PER_GROUP", "QUEUE_HISTORY_LIMIT",
     "QUEUE_PARK_TTL", "QUEUE_CSV_LOG", "QUEUE_BACKEND_STATS_URL",
-    "QUEUE_STUCK_WARN_S",
+    "QUEUE_STUCK_WARN_S", "QUEUE_MULTI_SLOTS_MAX_OCCUPIED",
 )
 
 
@@ -36,6 +36,20 @@ class _FakeSched:
                                                  "session": "c1"},
                                         "elapsed": 2000.0}],
                            "waiting_detail": []}]}
+
+
+def test_multi_slots_gate_setting(make_handler):
+    """QUEUE_MULTI_SLOTS_MAX_OCCUPIED: unset = gate off (None); a number
+    reaches the scheduler; 0 means never double; garbage keeps it off."""
+    assert make_handler().multi_max_occupied is None
+    assert make_handler(
+        QUEUE_MULTI_SLOTS_MAX_OCCUPIED="2").multi_max_occupied == 2
+    assert make_handler(
+        QUEUE_MULTI_SLOTS_MAX_OCCUPIED="0").multi_max_occupied == 0
+    assert make_handler(
+        QUEUE_MULTI_SLOTS_MAX_OCCUPIED="garbage").multi_max_occupied is None
+    h = make_handler(QUEUE_MULTI_SLOTS_MAX_OCCUPIED="2")
+    assert h._scheduler_for("model-a").multi_max_occupied == 2
 
 
 def test_scan_stuck_warns_once_per_step(make_handler, caplog):

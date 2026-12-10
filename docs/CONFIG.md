@@ -44,6 +44,7 @@ Related proxy settings the plugin depends on, but does not own:
 | `QUEUE_SKIP_MODELS` | *(empty)* | comma-separated model_names that bypass the queue (wins over `QUEUE_MODELS`) |
 | `QUEUE_GROUP_BY` | `user` | queue identity: `user` (auth user_id / key identity), `key` (the exact credential, hashed), `session` (`metadata.session_id`; falls back to per-call id) |
 | `QUEUE_MAX_PARALLEL_PER_GROUP` | `1` | how many requests one group may hold in flight at once, per model: `1` = one (strict FIFO inside it); `2` = up to two in parallel; `0` = no cap - a group may take all the free slots. Its own requests always start in arrival order, the order between groups is unchanged |
+| `QUEUE_MULTI_SLOTS_MAX_OCCUPIED` | unset | while the queue as a whole is no busier than this many occupied slots, a group may hold several requests at once - checked at the moment it takes the extra slot, on top of `QUEUE_MAX_PARALLEL_PER_GROUP`; `0` = never; unset = the gate is off |
 | `QUEUE_STUCK_WARN_S` | `900` | a running row held longer than this is flagged above the queue table and warned in the log (with the backend's own state): such a request is usually stuck outside the backend |
 | `QUEUE_MAX_PENDING` | `64` | max waiters per model queue; beyond it - instant 503 |
 | `QUEUE_WAIT_TIMEOUT` | `900` | max seconds a request waits for a slot; then 503 |

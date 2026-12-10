@@ -74,12 +74,14 @@ async def test_waiting_rows_in_predicted_start_order():
     sched = FairScheduler(capacity=1)
     app = create_app(lambda: {"model-a": sched})
 
-    async def req(user, session):
+    async def req(user, session, dur=0.05):
         await sched.acquire(user, info={"session": session})
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(dur)
         sched.release(user, ok=True)
 
-    tasks = [asyncio.create_task(req("alice", "a0"))]  # takes the slot
+    # a long first request keeps the slot busy past every spawn below,
+    # so the snapshot cannot race its release
+    tasks = [asyncio.create_task(req("alice", "a0", dur=0.3))]
     await asyncio.sleep(0.01)
     for user, s in [("bob", "b0"), ("alice", "a1"), ("alice", "a2")]:
         tasks.append(asyncio.create_task(req(user, s)))
@@ -314,6 +316,40 @@ class _FakeSched:
 
     def snapshot(self):
         return self._snap
+
+
+@pytest.mark.asyncio
+async def test_prediction_waits_for_a_calm_queue_to_double_up():
+    """With the gate at 2 and three slots busy, a group holding one slot
+    is predicted AFTER the other groups' waiters: doubling up resumes only
+    once the simulator sees the queue calm again (the same rule as the
+    dispatcher)."""
+    sched = FairScheduler(capacity=4, max_per_group=4, multi_max_occupied=2)
+    tasks = []
+    for who in ("alice", "alice", "bob", "dave"):   # queue full: occ 4
+        tasks.append(asyncio.create_task(a_who(who, sched)))
+        await asyncio.sleep(0.05)
+    tasks.append(asyncio.create_task(a_who("bob", sched)))   # waits
+    await asyncio.sleep(0.05)
+    tasks.append(asyncio.create_task(a_who("carol", sched)))
+    await asyncio.sleep(0.05)
+
+    app = create_app(lambda: {"model-a": sched})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ui") as c:
+        data = (await c.get("/queue/stats")).json()
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+    waiters = [(r["user"], r["pos"]) for r in data["rows"]
+               if r["state"] == "waiting"]
+    # bob's second waits behind carol's first: occ 3 > gate 2
+    assert waiters == [("carol", 1), ("bob", 2)]
+
+
+def a_who(who, sched):
+    return sched.acquire(who, {"user": who})
 
 
 @pytest.mark.asyncio

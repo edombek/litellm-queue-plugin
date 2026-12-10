@@ -6,6 +6,10 @@ Rules (see AGREEMENTS.md):
     `QUEUE_MAX_PARALLEL_PER_GROUP`); 0 lifts the cap - a group may then hold
     several slots at once. Either way its own requests still start in
     arrival order -> strict FIFO order inside a user;
+  * holding SEVERAL requests is a luxury while the queue is light: with
+    `multi_max_occupied` set, a group that already holds a request may take
+    another only while the queue is no busier than that many occupied
+    slots (`QUEUE_MULTI_SLOTS_MAX_OCCUPIED`); unset = the gate is off;
   * users in the global queue are ordered by their last SUCCESS time
     (oldest success -> closest to the head); a success moves the user to the
     tail, an error leaves the position unchanged;
@@ -52,11 +56,14 @@ class FairScheduler:
         wait_timeout: Optional[float] = None,
         park_ttl: Optional[float] = None,
         max_per_group: int = 1,
+        multi_max_occupied: Optional[int] = None,
     ) -> None:
         if capacity < 1:
             raise ValueError("capacity must be >= 1")
         if max_per_group < 0:
             raise ValueError("max_per_group must be >= 0 (0 = unlimited)")
+        if multi_max_occupied is not None and multi_max_occupied < 0:
+            raise ValueError("multi_max_occupied must be >= 0 or None")
         self.capacity = capacity
         self.max_pending = max_pending
         self.wait_timeout = wait_timeout
@@ -69,6 +76,9 @@ class FairScheduler:
         # with several chats may then take all the free slots. Either way its
         # own requests still start in arrival order
         self.max_per_group = max_per_group
+        # rule 2b: doubling up is allowed only while the queue is no busier
+        # than this many occupied slots; None switches the gate off
+        self.multi_max_occupied = multi_max_occupied
 
         # Ordering invariant of self._order:
         #   newcomers (ever_succeeded=False) first, in arrival order,
@@ -159,7 +169,10 @@ class FairScheduler:
                     break
                 if st.waiters and st.waiters[0].get("parked_at") is None \
                         and (self.max_per_group == 0
-                             or st.inflight < self.max_per_group):
+                             or st.inflight < self.max_per_group) \
+                        and (st.inflight == 0
+                             or self.multi_max_occupied is None
+                             or self._inflight <= self.multi_max_occupied):
                     target = (user, st)
                     break
             if target is None:
@@ -326,6 +339,7 @@ class FairScheduler:
             "pending": self._pending,
             "capacity": self.capacity,
             "max_per_group": self.max_per_group,
+            "multi_max_occupied": self.multi_max_occupied,
             "order": [u["user"] for u in users],
             "users": users,
         }

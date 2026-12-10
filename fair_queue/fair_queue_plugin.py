@@ -141,6 +141,17 @@ class FairQueueHandler(CustomLogger):
             self.max_per_group = _mpg if _mpg >= 0 else 1
         else:
             self.max_per_group = 1
+        # rule 2b: a group may hold several requests at once only while the
+        # whole queue is no busier than this many occupied slots
+        # (QUEUE_MULTI_SLOTS_MAX_OCCUPIED); unset = the gate is off
+        _mmo_raw = os.getenv("QUEUE_MULTI_SLOTS_MAX_OCCUPIED", "").strip()
+        self.multi_max_occupied = None
+        if _mmo_raw:
+            try:
+                _mmo = int(_mmo_raw)
+            except ValueError:
+                _mmo = -1
+            self.multi_max_occupied = _mmo if _mmo >= 0 else None
         # a slot held this long without completing gets a warning log and a
         # dashboard flag: such a request is usually stuck outside the backend
         # (see the 2026-12-09 incident), and silence made it hard to see
@@ -195,6 +206,7 @@ class FairQueueHandler(CustomLogger):
                 wait_timeout=self.wait_timeout,
                 park_ttl=self.park_ttl,
                 max_per_group=self.max_per_group,
+                multi_max_occupied=self.multi_max_occupied,
             )
             self.schedulers[model] = sched
         return sched
@@ -414,6 +426,8 @@ class FairQueueHandler(CustomLogger):
                            history_provider=self._history_snapshot,
                            limits={"group_by": self.group_by,
                                    "max_per_group": self.max_per_group,
+                                   "multi_max_occupied":
+                                       self.multi_max_occupied,
                                    "max_pending": self.max_pending,
                                    "wait_timeout": self.wait_timeout,
                                    "park_ttl": self.park_ttl},

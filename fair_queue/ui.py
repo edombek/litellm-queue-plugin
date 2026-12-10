@@ -190,6 +190,11 @@ function render(d) {
         ? "up to " + lim.max_per_group + " requests in flight per group"
         : "no per-group cap - a group may take all the slots",
     ];
+    if (lim.multi_max_occupied != null)
+      parts.push(lim.multi_max_occupied > 0
+        ? "several slots per group while ≤ " + lim.multi_max_occupied
+          + " slots are busy"
+        : "no group holds several slots");
     if (d.models.length)
       parts.push("slots per model: " + d.models
         .map((m) => m.model + " " + m.capacity).join(", "));
@@ -366,6 +371,7 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
                for name, u in users.items()}
     running = {name: len(u["running"]) for name, u in users.items()}
     max_per_group = snap.get("max_per_group", 1)
+    multi_max = snap.get("multi_max_occupied")
     inflight, capacity = snap["inflight"], snap["capacity"]
 
     # running requests finish oldest-start first; each started request
@@ -383,6 +389,10 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
             pick, wi = None, None
             for n in order:
                 if max_per_group and running[n] >= max_per_group:
+                    continue
+                # doubling up waits for the queue to calm down again
+                if (multi_max is not None and running[n]
+                        and inflight > multi_max):
                     continue
                 # parked positions cannot start until reattached/expired,
                 # but they do keep their place in line
