@@ -335,6 +335,69 @@ async def test_multi_slots_gate_zero_never_doubles():
 
 
 @pytest.mark.asyncio
+async def test_freed_slot_goes_to_a_slotless_group_before_a_holder_doubles():
+    """The a-b-a-c case: A holds a slot and queues a second request while
+    D - holding none - waits. When C's slot frees, D takes it instead of
+    A's second one (a holder must not cut ahead of a slot-less group);
+    A2 starts afterwards, once a release lets the gate through."""
+    sched = FairScheduler(capacity=3, max_per_group=2, multi_max_occupied=2)
+    log = []
+    warm = [await _spawn(sched, log, "A", 0.02),   # A served first: ahead
+            await _spawn(sched, log, "D", 0.02)]   # D served second: behind
+    await asyncio.gather(*warm)
+    t = [await _spawn(sched, log, "A", 0.4),      # A holds a slot
+         await _spawn(sched, log, "B", 0.4),      # B holds a slot
+         await _spawn(sched, log, "C", 0.15),     # C finishes first
+         await _spawn(sched, log, "A", 0.05),     # A's second: must NOT cut in
+         await _spawn(sched, log, "D", 0.05)]     # D's first: takes the slot
+    await asyncio.gather(*t)
+    starts = [e[1] for e in log if e[0] == "start"]
+    assert starts == ["A", "D", "A", "B", "C", "D", "A"]
+
+
+@pytest.mark.asyncio
+async def test_holder_doubles_up_when_no_other_group_waits():
+    """The flip side: B holds a slot but queues nothing, so A's second
+    request takes the free slot right away (cap 2; occ 2 <= gate 2). The
+    slot-less-first rule defers doubling only while OTHER groups wait."""
+    sched = FairScheduler(capacity=3, max_per_group=2, multi_max_occupied=2)
+    log = []
+    t = [await _spawn(sched, log, "A", 0.3),     # A holds a slot
+         await _spawn(sched, log, "B", 0.3),     # B holds one, no waiters
+         await _spawn(sched, log, "A", 0.05)]    # A's second: admitted at once
+    await asyncio.sleep(STEP * 3)
+    snap = sched.snapshot()
+    a = next(u for u in snap["users"] if u["user"] == "A")
+    assert a["inflight"] == 2 and a["waiting"] == 0
+    await asyncio.gather(*t)
+    assert [e[1] for e in log if e[0] == "start"] == ["A", "B", "A"]
+
+
+@pytest.mark.asyncio
+async def test_parked_waiter_does_not_block_doubling_up():
+    """Capacity is never idled for an absent client: D's parked position
+    stands ahead in line but cannot be granted, so when A releases, the
+    free slot goes to A's second request instead of waiting for D."""
+    sched = FairScheduler(capacity=2, max_per_group=2, multi_max_occupied=2,
+                          park_ttl=10)
+    log = []
+    tA = await _spawn(sched, log, "A", 0.3)      # A holds a slot (long)
+    tB = await _spawn(sched, log, "B", 0.12)     # B frees FIRST: triggers
+    tD = await _spawn(sched, log, "D", 0.05, key="fd")   # D waits
+    tA2 = await _spawn(sched, log, "A", 0.05)    # A's second waits too
+    await asyncio.sleep(STEP)
+    tD.cancel()                                  # D's client drops -> parked
+    await asyncio.sleep(STEP)
+    snap = sched.snapshot()
+    d = next(u for u in snap["users"] if u["user"] == "D")
+    assert d["waiting"] == 1 and d["waiting_detail"][0]["parked"] is True
+    await asyncio.gather(tA, tB, tA2)
+    # B's release lets A DOUBLE UP (A still holds its first slot); the
+    # parked D ahead in line does not block it
+    assert [e[1] for e in log if e[0] == "start"] == ["A", "B", "A"]
+
+
+@pytest.mark.asyncio
 async def test_cap_two_holds_a_group_back_below_capacity():
     """QUEUE_MAX_PARALLEL_PER_GROUP=2: a group's pile-up holds at most two
     slots even with free capacity - its third request waits while OTHER

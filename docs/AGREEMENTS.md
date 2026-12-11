@@ -51,6 +51,11 @@ single proxy process, so `--num_workers 1` is mandatory.
    already holds a request may take another only while the whole queue is
    no busier than that many occupied slots (checked at the moment of the
    grant); unset = the gate is off.
+   Doubling never cuts ahead of the line either: a group that already
+   holds a request may take another only while no group that holds NO
+   slot is waiting - a free slot goes to a group without any first
+   (rule 5). When the queue is calm (nobody else waits), doubling is
+   allowed again.
 3. **The queue between groups** is ordered by the last SUCCESS time (the
    oldest success sits closest to the head):
    - success (`✓`) — the user moves to the tail of the queue;
@@ -59,11 +64,16 @@ single proxy process, so `--num_workers 1` is mandatory.
      a success.
 4. **Newcomers** (no success yet, "last_success = -inf") stand before all
    served users; among themselves **in first-request arrival order**.
-5. When a slot frees, the dispatcher takes the head of the queue among the
-   groups that have a waiting request and hold fewer than
-   `QUEUE_MAX_PARALLEL_PER_GROUP` requests in flight (the default: one);
-   with the cap lifted (0) a group that already runs requests stays
-   eligible and may take the next free slot as well.
+5. When a slot frees, the dispatcher offers it in two passes. First pass:
+   the head of the queue among the groups that hold NO slot and have a
+   waiting request. Second pass - only when no slot-less group is waiting:
+   groups that already hold a request, while they are below
+   `QUEUE_MAX_PARALLEL_PER_GROUP` in flight (the default: one; with the cap
+   lifted, 0, a running group may take the next free slot as well) and,
+   with the gate set, while the queue is no busier than
+   `QUEUE_MULTI_SLOTS_MAX_OCCUPIED`. A parked waiter (client dropped,
+   rule 6) blocks neither pass - capacity is never idled for an absent
+   client.
 6. **A client disconnect does not throw the request to the tail, and a
    retry never queues twice.** The same request (body fingerprint: model
    + messages + tools) arriving again **takes over** the queued entry of

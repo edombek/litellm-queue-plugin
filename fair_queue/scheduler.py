@@ -10,6 +10,9 @@ Rules (see AGREEMENTS.md):
     `multi_max_occupied` set, a group that already holds a request may take
     another only while the queue is no busier than that many occupied
     slots (`QUEUE_MULTI_SLOTS_MAX_OCCUPIED`); unset = the gate is off;
+  * a free slot goes to a group that holds NO slot before any group that
+    already holds one doubles up: doubling is allowed only while no
+    slot-less group has a waiting request (parked ones do not block);
   * users in the global queue are ordered by their last SUCCESS time
     (oldest success -> closest to the head); a success moves the user to the
     tail, an error leaves the position unchanged;
@@ -25,7 +28,7 @@ import asyncio
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Deque, Dict, List, Optional
+from typing import Deque, Dict, List, Optional, Tuple
 
 
 class QueueFullError(Exception):
@@ -138,6 +141,56 @@ class FairScheduler:
 
     # ------------------------------------------------------------- dispatch
 
+    def _grantable_head(self, st: _UserState, now: float) -> bool:
+        """True when `st`'s head waiter is live and can be granted.
+
+        Drops head entries whose park expired or whose caller was
+        cancelled along the way; a head that is still parked holds its
+        place in line but cannot be granted.
+        """
+        while st.waiters:
+            w = st.waiters[0]
+            parked = w.get("parked_at")
+            if parked is not None:
+                if (self.park_ttl is not None
+                        and now - parked > self.park_ttl):
+                    st.waiters.popleft()   # parked too long - drop
+                    self._pending -= 1
+                    continue
+                return False   # holds its place but cannot be granted
+            if w["fut"].cancelled():
+                st.waiters.popleft()
+                self._pending -= 1
+                continue
+            return True
+        return False
+
+    def _find_target(self, now: float, holders: bool
+                     ) -> Optional[Tuple[str, _UserState]]:
+        """Next user to grant in queue order, or None.
+
+        Two passes keep a group that already holds a slot from cutting
+        ahead of a group that holds none: `holders=False` looks for
+        slot-less groups first; `holders=True` runs only when no slot-less
+        group is waiting - then a group below max_per_group may double up
+        (with the gate set, only while the queue is no busier than
+        multi_max_occupied).
+        """
+        for user in self._order:
+            st = self._users[user]
+            if not self._grantable_head(st, now):
+                continue
+            if holders:
+                if self.max_per_group != 0 and st.inflight >= self.max_per_group:
+                    continue
+                if (st.inflight > 0 and self.multi_max_occupied is not None
+                        and self._inflight > self.multi_max_occupied):
+                    continue
+            elif st.inflight != 0:
+                continue
+            return (user, st)
+        return None
+
     def _dispatch(self) -> None:
         now = time.monotonic()
         # purge expired parked positions even when no slot is free to grant
@@ -149,32 +202,8 @@ class FairScheduler:
                     st.waiters.popleft()
                     self._pending -= 1
         while self._inflight < self.capacity:
-            target = None
-            for user in self._order:
-                st = self._users[user]
-                while st.waiters:
-                    w = st.waiters[0]
-                    parked = w.get("parked_at")
-                    if parked is not None:
-                        if (self.park_ttl is not None
-                                and now - parked > self.park_ttl):
-                            st.waiters.popleft()   # parked too long - drop
-                            self._pending -= 1
-                            continue
-                        break  # holds its place but cannot be granted
-                    if w["fut"].cancelled():
-                        st.waiters.popleft()
-                        self._pending -= 1
-                        continue
-                    break
-                if st.waiters and st.waiters[0].get("parked_at") is None \
-                        and (self.max_per_group == 0
-                             or st.inflight < self.max_per_group) \
-                        and (st.inflight == 0
-                             or self.multi_max_occupied is None
-                             or self._inflight <= self.multi_max_occupied):
-                    target = (user, st)
-                    break
+            target = (self._find_target(now, holders=False)
+                      or self._find_target(now, holders=True))
             if target is None:
                 return
             user, st = target

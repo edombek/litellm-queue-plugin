@@ -355,8 +355,10 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
     the waiters of a busy user actually start AFTER the waiters of users
     queued behind them. With the cap lifted (0) a running user stays
     eligible: its backlog can take the next free slot right away. The
-    simulation replays the dispatch loop on the snapshot: scan users in
-    queue order, take the first eligible one that has waiters; when no slot
+    simulation replays the dispatch loop on the snapshot in two passes -
+    like the dispatcher: first the groups that hold NO slot (in queue
+    order), and only when none of them waits the groups that may double up
+    (below their cap, queue calm enough); when no slot
     is free assume the oldest running request finishes successfully - it
     moves that user to the tail (fair rotation) and frees the slot.
 
@@ -387,19 +389,25 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
     while any(waiters[n] for n in order):
         while inflight < capacity:
             pick, wi = None, None
-            for n in order:
-                if max_per_group and running[n] >= max_per_group:
-                    continue
-                # doubling up waits for the queue to calm down again
-                if (multi_max is not None and running[n]
-                        and inflight > multi_max):
-                    continue
-                # parked positions cannot start until reattached/expired,
-                # but they do keep their place in line
-                idx = next((i for i in waiters[n]
-                            if include_parked or not parked[n][i]), None)
-                if idx is not None:
-                    pick, wi = n, idx
+            for holders_pass in (False, True):
+                for n in order:
+                    if holders_pass:
+                        if max_per_group and running[n] >= max_per_group:
+                            continue
+                        # doubling up waits for the queue to calm down again
+                        if (multi_max is not None and running[n]
+                                and inflight > multi_max):
+                            continue
+                    elif running[n]:
+                        continue   # slot-less groups go first
+                    # parked positions cannot start until reattached/expired,
+                    # but they do keep their place in line
+                    idx = next((i for i in waiters[n]
+                                if include_parked or not parked[n][i]), None)
+                    if idx is not None:
+                        pick, wi = n, idx
+                        break
+                if pick is not None:
                     break
             if pick is None:
                 break
