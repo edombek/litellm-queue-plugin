@@ -299,3 +299,67 @@ def test_dashboard_serves_live_stats(stack):
     assert h["usage"] and h["usage"]["c"] >= 1
     # no QUEUE_BACKEND_STATS_URL in this test: the backend columns stay empty
     assert h["hit"] is None and h["pcie"] is None
+
+
+def test_cancelled_waiter_never_executes(stack):
+    """A client that goes away while its request WAITS in the queue: the
+    disconnect watch parks the place (rule 6), the history shows the
+    cancellation - and the backend never sees the cancelled request, so no
+    slot is ever spent on a dead client."""
+    tok = _jwt("D")
+    # D1 holds the group's single in-flight place for a while
+    th = threading.Thread(target=lambda: _post("D1", "D", dur=4.0, token=tok))
+    th.start()
+    time.sleep(0.3)
+
+    body = json.dumps({
+        "model": "queue-test-model",
+        "messages": [{"role": "user", "content": "u=D&id=ghost&d=0.2"}],
+    })
+    proc = subprocess.Popen(
+        ["curl", "-s", "-m", "30", "-X", "POST",
+         f"http://127.0.0.1:{PROXY_PORT}/v1/chat/completions",
+         "-H", f"Authorization: Bearer {tok}",
+         "-H", "Content-Type: application/json", "-d", body],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def stats():
+        return httpx.get(f"http://127.0.0.1:{UI_PORT}/queue/stats",
+                         timeout=5).json()
+
+    # the ghost queues behind D1 (same user -> the group cap makes it wait)
+    deadline = time.time() + 10
+    queued = False
+    while time.time() < deadline:
+        if any(r["user"] == "D" and r["state"] == "waiting"
+               for r in stats()["rows"]):
+            queued = True
+            break
+        time.sleep(0.2)
+    assert queued, "ghost never reached the waiting state"
+
+    proc.kill()                       # <- the client cancels
+    proc.wait()
+
+    # within a couple of seconds the place flips to parked, it does not
+    # stay a live waiter
+    deadline = time.time() + 10
+    parked = False
+    while time.time() < deadline:
+        if any(r["user"] == "D" and r["state"] == "parked"
+               for r in stats()["rows"]):
+            parked = True
+            break
+        time.sleep(0.2)
+    assert parked, "cancelled waiter did not park"
+
+    th.join()
+    time.sleep(0.5)
+
+    # the backend never saw the cancelled request...
+    assert stack.events("ghost") == []
+    # ...and the dashboard history shows the cancellation
+    d = stats()
+    errs = [h for h in d["history"]
+            if "client disconnected" in (h.get("err") or "")]
+    assert errs and errs[0]["user"] == "D"

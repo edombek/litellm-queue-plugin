@@ -75,9 +75,14 @@ single proxy process, so `--num_workers 1` is mandatory.
    rule 6) blocks neither pass - capacity is never idled for an absent
    client.
 6. **A client disconnect does not throw the request to the tail, and a
-   retry never queues twice.** The same request (body fingerprint: model
-   + messages + tools) arriving again **takes over** the queued entry of
-   its predecessor instead of queueing a second time:
+   retry never queues twice.** While a request waits for a slot the proxy
+   watches its connection (once a second): when the client goes away the
+   wait is cancelled at once and the position parks as below - the
+   "not noticed yet" window is about a second, not forever, and a
+   cancelled request never executes for the void afterwards. The same
+   request (body fingerprint: model + messages + tools) arriving again
+   **takes over** the queued entry of its predecessor instead of queueing
+   a second time:
    - if the predecessor is still queued but its caller has already gone away
      and the proxy has not noticed the drop yet, that ghost is cancelled and
      the retry continues from the same place;

@@ -446,3 +446,110 @@ def test_backend_stats_join(make_handler):
     assert older["hit"] == 0.42
     h._attach_backend_stats()                                 # no double take
     assert h.history[0]["hit"] == 0.815
+
+
+# ------------------------------------------------- disconnect watch (cancel)
+
+def _fake_request(disconnect_after=0):
+    """A real starlette Request whose is_disconnected() flips True after
+    `disconnect_after` polls - enough for the plugin's isinstance check."""
+    from fastapi import Request
+
+    state = {"calls": 0}
+
+    async def receive():
+        return {"type": "http.request", "body": b""}
+
+    req = Request({"type": "http", "headers": [], "method": "POST",
+                   "path": "/v1/chat/completions"}, receive=receive)
+
+    async def is_disconnected():
+        state["calls"] += 1
+        return state["calls"] > disconnect_after
+
+    req.is_disconnected = is_disconnected
+    return req
+
+
+def test_find_request_walks_the_stack(make_handler):
+    """The hook finds the endpoint's Request object among the caller frames
+    (litellm does not pass it), and finds nothing when the stack holds no
+    request - queueing then behaves exactly as before."""
+    h = make_handler()
+
+    def with_request():
+        from fastapi import Request
+
+        async def receive():
+            return {"type": "http.request", "body": b""}
+
+        request = Request({"type": "http", "headers": [], "method": "POST",
+                           "path": "/v1/chat/completions"}, receive=receive)
+        found = h._find_request()
+        return request, found
+
+    def without_request():
+        note = "no request object in this frame"
+        return h._find_request()
+
+    req, found = with_request()
+    assert found is req
+    del req, found               # drop every Request from this frame
+    assert without_request() is None
+
+
+@pytest.mark.asyncio
+async def test_poll_disconnect_detects_a_gone_client(make_handler):
+    """The poller reports True once is_disconnected() flips, while the
+    acquire task is still waiting."""
+    h = make_handler()
+    req = _fake_request(disconnect_after=1)
+    task = asyncio.get_running_loop().create_future()   # no slot yet
+    got = await asyncio.wait_for(
+        h._poll_disconnect(req, task, interval=0.01), timeout=2)
+    assert got is True
+    task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_poll_disconnect_stops_when_the_wait_ends(make_handler):
+    """A granted (or ended) wait stops the poller without further checks:
+    a live client is never reported as gone."""
+    h = make_handler()
+    req = _fake_request(disconnect_after=10**6)         # client stays
+    task = asyncio.get_running_loop().create_future()
+    task.set_result(None)                               # granted at once
+    assert await h._poll_disconnect(req, task, interval=0.01) is False
+
+
+@pytest.mark.asyncio
+async def test_acquire_watching_parks_the_position_on_disconnect(make_handler):
+    """The whole mechanism: a client that vanishes while waiting has its
+    wait cancelled, the scheduler parks the place (rule 6), the slot is NOT
+    taken for the absent client - and an identical retry reattaches and
+    runs from the parked place."""
+    from fair_queue.scheduler import FairScheduler
+
+    h = make_handler()
+    sched = FairScheduler(capacity=1, park_ttl=30)
+    holder = asyncio.ensure_future(sched.acquire("holder", info={}))
+    await asyncio.sleep(0.02)                    # holder takes the slot
+    req = _fake_request(disconnect_after=0)      # client already gone
+    with pytest.raises(asyncio.CancelledError):
+        await h._acquire_watching(sched, "waiter", {"rid": "w1"},
+                                  "fp1", req)
+    snap = sched.snapshot()
+    w = next(u for u in snap["users"] if u["user"] == "waiter")
+    assert w["waiting"] == 1 and w["waiting_detail"][0]["parked"] is True
+
+    sched.release("holder", ok=True)             # a slot frees up...
+    await asyncio.sleep(0.02)
+    assert sched.snapshot()["inflight"] == 0     # ...stays idle for the ghost
+
+    retry = asyncio.ensure_future(               # identical retry reattaches
+        sched.acquire("waiter", info={}, key="fp1"))
+    await asyncio.sleep(0.02)
+    snap = sched.snapshot()
+    w = next(u for u in snap["users"] if u["user"] == "waiter")
+    assert w["inflight"] == 1 and w["waiting"] == 0
+    sched.release("waiter", ok=True)

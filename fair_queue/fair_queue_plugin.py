@@ -617,6 +617,72 @@ class FairQueueHandler(CustomLogger):
 
     # ---------------------------------------------------------------- hooks
 
+    @staticmethod
+    def _find_request(max_depth: int = 40) -> Optional[Any]:
+        """The FastAPI request of the call we are inside, found by walking
+        the stack frames.
+
+        LiteLLM invokes the hooks without handing the request over, but the
+        endpoint frame holds it (a starlette/fastapi `Request` with
+        `is_disconnected()`). Returning None means the walk found nothing -
+        the disconnect watch is then skipped and queueing behaves exactly
+        as before, so a litellm refactor can only degrade, never break.
+        """
+        import sys
+        frame = sys._getframe(1)
+        for _ in range(max_depth):
+            if frame is None:
+                return None
+            for val in frame.f_locals.values():
+                if isinstance(val, Request):
+                    return val
+            frame = frame.f_back
+        return None
+
+    @staticmethod
+    async def _poll_disconnect(request: Any, task, interval: float = 1.0):
+        """True once the client's connection is gone; False when the wait
+        ended first or polling broke (both mean: keep waiting as before).
+
+        `is_disconnected()` is a non-blocking peek at the receive channel -
+        safe between body parsing and the response, which is exactly the
+        window a queued request waits in.
+        """
+        while not task.done():
+            try:
+                if await asyncio.wait_for(request.is_disconnected(),
+                                          timeout=5):
+                    return True
+            except Exception:
+                return False
+            await asyncio.sleep(interval)
+        return False
+
+    async def _acquire_watching(self, sched: FairScheduler, group: str,
+                                info: dict, fingerprint: Optional[str],
+                                request: Any) -> None:
+        """acquire() with a client-disconnect watch.
+
+        While the request waits for a slot the poller checks the connection
+        every second; when the client is gone the wait is cancelled, so the
+        scheduler parks the position (rule 6) exactly as on a task
+        cancellation and an identical retry still continues from it - a
+        cancelled request no longer waits for a slot nobody will read.
+        """
+        task = asyncio.ensure_future(
+            sched.acquire(group, info=info, key=fingerprint))
+        poller = asyncio.ensure_future(self._poll_disconnect(request, task))
+        try:
+            await asyncio.wait({task, poller},
+                               return_when=asyncio.FIRST_COMPLETED)
+            if poller.done() and poller.result() and not task.done():
+                task.cancel()
+            await task          # grant / QueueFull / Timeout / Cancel as-is
+        finally:
+            for t in (task, poller):
+                if not t.done():
+                    t.cancel()
+
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         self._purge_stale()
         self._ensure_ui()
@@ -647,9 +713,16 @@ class FairQueueHandler(CustomLogger):
         }
 
         t_enqueue = time.monotonic()
+        fingerprint = self._fingerprint(data)
+        request = self._find_request()
         try:
-            await sched.acquire(group, info=info,
-                                key=self._fingerprint(data))
+            if request is not None:
+                # watch the connection while waiting: a cancelled client
+                # frees its queue place instead of executing for the void
+                await self._acquire_watching(sched, group, info,
+                                             fingerprint, request)
+            else:
+                await sched.acquire(group, info=info, key=fingerprint)
         except QueueFullError as e:
             raise HTTPException(
                 status_code=503,
