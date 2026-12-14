@@ -264,7 +264,8 @@ async def test_stats_carry_the_active_limits_for_the_header_line():
     park TTL - whatever the app was built with."""
     sched = FairScheduler(capacity=2)
     limits = {"group_by": "user", "parallel_window_s": 480.0,
-              "parallel_window_groups": 2, "max_pending": 64,
+              "parallel_window_groups": 2, "parallel_max_per_group": 2,
+              "max_pending": 64,
               "wait_timeout": 900.0, "park_ttl": 120.0}
     app = create_app(lambda: {"model-a": sched}, limits=limits)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),

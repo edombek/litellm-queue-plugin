@@ -24,7 +24,7 @@ State lives in the memory of one proxy process, so the proxy runs with
   an activity window: while more than `QUEUE_PARALLEL_WINDOW_GROUPS` groups
   (default 2) requested within `QUEUE_PARALLEL_WINDOW_S` seconds
   (default 480), every group holds a single request; a quiet window lets a
-  group double up;
+  group hold up to `QUEUE_PARALLEL_MAX_PER_GROUP` (default 2);
 - between groups the order rotates by **last success**: a success moves a group
   to the tail, an error leaves the position unchanged, and groups without any
   success yet stand before all the served ones;

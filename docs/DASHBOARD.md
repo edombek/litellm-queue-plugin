@@ -26,7 +26,8 @@ within it than `QUEUE_PARALLEL_WINDOW_GROUPS` allows, so every group holds a
 single request). Right below it, above the live table, a line spells out
 the **active queue limits**: the identity the queue is built on
 (`QUEUE_GROUP_BY`), the parallelism window (`QUEUE_PARALLEL_WINDOW_S` /
-`QUEUE_PARALLEL_WINDOW_GROUPS`), the slots per model (`QUEUE_CAPACITY` /
+`QUEUE_PARALLEL_WINDOW_GROUPS`) with the quiet-window cap
+(`QUEUE_PARALLEL_MAX_PER_GROUP`), the slots per model (`QUEUE_CAPACITY` /
 `QUEUE_MODEL_CAPACITY`), the waiting cap (`QUEUE_MAX_PENDING`), the wait
 timeout (`QUEUE_WAIT_TIMEOUT`) and how long a dropped client keeps its place
 (`QUEUE_PARK_TTL`).

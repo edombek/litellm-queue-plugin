@@ -201,7 +201,13 @@ function render(d) {
         ? "one request per group while more than "
           + lim.parallel_window_groups + " groups request within "
           + fmtWin(lim.parallel_window_s)
-        : "activity window off - groups may hold several slots",
+          + (lim.parallel_max_per_group > 0
+            ? " - up to " + lim.parallel_max_per_group + " otherwise"
+            : " - no cap otherwise")
+        : (lim.parallel_max_per_group > 0
+          ? "window off - up to " + lim.parallel_max_per_group
+            + " requests per group"
+          : "window off - no per-group cap"),
     ];
     if (d.models.length)
       parts.push("slots per model: " + d.models
@@ -358,19 +364,18 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
     """Predict the real start order of the waiting requests.
 
     The queue is a list of USERS and the activity window (rule 2) decides
-    whether a group that already holds a slot may double up: while MORE
-    groups requested within the window than the limit allows, the queue is
-    crowded and every group holds a single request, so the waiters of a
-    busy group actually start AFTER the waiters of users queued behind
-    them. In a quiet window a running group stays eligible: its backlog
-    can take the next free slot right away. The simulation replays the
-    dispatch loop on the snapshot in two passes - like the dispatcher:
-    first the groups that hold NO slot (in queue order), and only when
-    none of them waits the doubling pass (skipped entirely while the
-    window is crowded - the snapshot's current state, future arrivals
-    unknowable); when no slot is free assume the oldest running request
-    finishes successfully - it moves that user to the tail (fair rotation)
-    and frees the slot.
+    how many slots one group may hold: while MORE groups requested within
+    the window than the limit allows, the queue is crowded and every group
+    holds a single request; in a quiet window a group may hold up to
+    parallel_max_per_group (None = no cap). A group at its limit keeps its
+    waiters queued, so they actually start AFTER the waiters of users
+    queued behind them. The simulation replays the dispatch loop on the
+    snapshot in two passes - like the dispatcher: first the groups that
+    hold NO slot (in queue order), and only when none of them waits the
+    doubling pass, under the snapshot's CURRENT window state (future
+    arrivals unknowable); when no slot is free assume the oldest running
+    request finishes successfully - it moves that user to the tail (fair
+    rotation) and frees the slot.
 
     Returns [(user, index-in-that-user's-waiting_detail), ...] in the
     predicted start order.  include_parked also lines up parked positions:
@@ -383,6 +388,7 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
                for name, u in users.items()}
     running = {name: len(u["running"]) for name, u in users.items()}
     parallel_ok = snap.get("parallel_allowed", True)
+    quiet_cap = snap.get("parallel_max_per_group", 2) or None
     inflight, capacity = snap["inflight"], snap["capacity"]
 
     # running requests finish oldest-start first; each started request
@@ -399,10 +405,16 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
         while inflight < capacity:
             pick, wi = None, None
             for holders_pass in (False, True):
-                if holders_pass and not parallel_ok:
-                    break   # crowded window: the doubling pass is closed
+                # rule 2: a crowded window holds every group at one slot;
+                # a quiet window up to parallel_max_per_group (None = none)
+                hold_cap = None
+                if holders_pass:
+                    hold_cap = 1 if not parallel_ok else quiet_cap
                 for n in order:
-                    if not holders_pass and running[n]:
+                    if holders_pass:
+                        if hold_cap is not None and running[n] >= hold_cap:
+                            continue
+                    elif running[n]:
                         continue   # slot-less groups go first
                     # parked positions cannot start until reattached/expired,
                     # but they do keep their place in line

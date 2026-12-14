@@ -25,7 +25,8 @@
 разрешает `QUEUE_PARALLEL_WINDOW_GROUPS`, поэтому каждая группа держит один
 запрос). Ниже неё, прямо над живой таблицей, строка **действующих ограничений
 очереди**: по какому признаку построена очередь (`QUEUE_GROUP_BY`), окно
-параллелизма (`QUEUE_PARALLEL_WINDOW_S` / `QUEUE_PARALLEL_WINDOW_GROUPS`),
+параллелизма (`QUEUE_PARALLEL_WINDOW_S` / `QUEUE_PARALLEL_WINDOW_GROUPS`)
+с потолком спокойного окна (`QUEUE_PARALLEL_MAX_PER_GROUP`),
 слоты на модель (`QUEUE_CAPACITY` / `QUEUE_MODEL_CAPACITY`), предел ожидания
 в очереди (`QUEUE_MAX_PENDING`), таймаут ожидания (`QUEUE_WAIT_TIMEOUT`) и
 как долго отвалившийся клиент сохраняет своё место (`QUEUE_PARK_TTL`).

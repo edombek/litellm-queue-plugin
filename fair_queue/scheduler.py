@@ -6,11 +6,12 @@ Rules (see AGREEMENTS.md):
     its group inside a sliding window (`parallel_window_s`, default 480 s -
     `QUEUE_PARALLEL_WINDOW_S`). While MORE than `parallel_window_groups`
     groups (default 2 - `QUEUE_PARALLEL_WINDOW_GROUPS`) requested within
-    it, every group holds a SINGLE in-flight request; at or below that
-    many active groups the window is quiet and a group may double up.
-    Window 0 switches the rule off (doubling never blocked). Either way a
-    group's own requests still start in arrival order -> strict FIFO
-    order inside a user;
+    it, every group holds a SINGLE in-flight request; in a quiet window a
+    group may hold up to `parallel_max_per_group` requests at once
+    (default 2 - `QUEUE_PARALLEL_MAX_PER_GROUP`; 0 = no cap). Window 0
+    switches the window off - the per-group cap then always applies.
+    Either way a group's own requests still start in arrival order ->
+    strict FIFO order inside a user;
   * a free slot goes to a group that holds NO slot before any group that
     already holds one doubles up: doubling is allowed only while no
     slot-less group has a waiting request (parked ones do not block);
@@ -61,6 +62,7 @@ class FairScheduler:
         park_ttl: Optional[float] = None,
         parallel_window_s: float = 480.0,
         parallel_window_groups: int = 2,
+        parallel_max_per_group: int = 2,
     ) -> None:
         if capacity < 1:
             raise ValueError("capacity must be >= 1")
@@ -68,6 +70,8 @@ class FairScheduler:
             raise ValueError("parallel_window_s must be >= 0")
         if parallel_window_groups < 0:
             raise ValueError("parallel_window_groups must be >= 0")
+        if parallel_max_per_group < 0:
+            raise ValueError("parallel_max_per_group must be >= 0 (0 = no cap)")
         self.capacity = capacity
         self.max_pending = max_pending
         self.wait_timeout = wait_timeout
@@ -78,11 +82,14 @@ class FairScheduler:
         # rule 2: the activity window. Every arrival refreshes its group's
         # place inside it; while more than `parallel_window_groups` groups
         # requested within `parallel_window_s` seconds the window is busy
-        # and every group holds a single request (no parallelism); quiet
-        # window (at or below the limit) lets a group double up. 0 seconds
-        # switches the rule off - doubling is then never blocked.
+        # and every group holds a single request; in a quiet window a group
+        # may hold up to `parallel_max_per_group` requests at once. 0
+        # seconds switches the window off - the per-group cap always applies.
         self.parallel_window_s = float(parallel_window_s)
         self.parallel_window_groups = parallel_window_groups
+        # how many slots one group may hold while the window is quiet
+        # (0 = no cap - a group may then take all the free slots)
+        self.parallel_max_per_group = parallel_max_per_group
         # group -> time.monotonic() of its latest request within the window
         self._last_seen: Dict[str, float] = {}
 
@@ -201,18 +208,25 @@ class FairScheduler:
         Two passes keep a group that already holds a slot from cutting
         ahead of a group that holds none: `holders=False` looks for
         slot-less groups first; `holders=True` runs only when no slot-less
-        group is waiting - then a group may double up, but only while the
-        activity window is quiet (rule 2): a crowded window caps every
-        group at a single in-flight request, so the doubling pass finds
-        nothing at all.
+        group is waiting - then a group may take another slot, up to the
+        limit rule 2 allows right now: ONE while the window is crowded,
+        `parallel_max_per_group` while it is quiet (0 = no cap).
         """
-        if holders and not self._parallel_allowed(now):
-            return None   # window crowded: one request per group
+        hold_cap: Optional[int] = None
+        if holders:
+            if not self._parallel_allowed(now):
+                hold_cap = 1            # crowded window: one per group
+            elif self.parallel_max_per_group > 0:
+                hold_cap = self.parallel_max_per_group
+            # else: no cap - any holder may double up
         for user in self._order:
             st = self._users[user]
             if not self._grantable_head(st, now):
                 continue
-            if not holders and st.inflight != 0:
+            if holders:
+                if hold_cap is not None and st.inflight >= hold_cap:
+                    continue
+            elif st.inflight != 0:
                 continue
             return (user, st)
         return None
@@ -400,6 +414,7 @@ class FairScheduler:
             "capacity": self.capacity,
             "parallel_window_s": self.parallel_window_s,
             "parallel_window_groups": self.parallel_window_groups,
+            "parallel_max_per_group": self.parallel_max_per_group,
             "active_groups": self._active_groups(now),
             "parallel_allowed": self._parallel_allowed(now),
             "order": [u["user"] for u in users],

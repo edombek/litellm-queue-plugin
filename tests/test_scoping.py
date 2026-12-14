@@ -21,6 +21,7 @@ _QUEUE_ENV_KEYS = (
     "QUEUE_GROUP_BY", "QUEUE_PARALLEL_WINDOW_S", "QUEUE_HISTORY_LIMIT",
     "QUEUE_PARK_TTL", "QUEUE_CSV_LOG", "QUEUE_BACKEND_STATS_URL",
     "QUEUE_STUCK_WARN_S", "QUEUE_PARALLEL_WINDOW_GROUPS",
+    "QUEUE_PARALLEL_MAX_PER_GROUP",
 )
 
 
@@ -39,27 +40,34 @@ class _FakeSched:
 
 
 def test_parallel_window_settings(make_handler):
-    """QUEUE_PARALLEL_WINDOW_S / _GROUPS reach the scheduler; defaults are
-    480 s and 2 groups; garbage or negatives fall back; the removed
+    """QUEUE_PARALLEL_WINDOW_S / _GROUPS / QUEUE_PARALLEL_MAX_PER_GROUP
+    reach the scheduler; defaults are 480 s, 2 groups and a cap of 2;
+    garbage or negatives fall back; the removed
     QUEUE_MAX_PARALLEL_PER_GROUP / QUEUE_MULTI_SLOTS_MAX_OCCUPIED knobs
     are ignored entirely."""
     h = make_handler()
     assert h.parallel_window_s == 480.0
     assert h.parallel_window_groups == 2
+    assert h.parallel_max_per_group == 2
     h = make_handler(QUEUE_PARALLEL_WINDOW_S="60",
-                     QUEUE_PARALLEL_WINDOW_GROUPS="5")
+                     QUEUE_PARALLEL_WINDOW_GROUPS="5",
+                     QUEUE_PARALLEL_MAX_PER_GROUP="3")
     assert h.parallel_window_s == 60.0 and h.parallel_window_groups == 5
     sched = h._scheduler_for("model-a")
     assert sched.parallel_window_s == 60.0
     assert sched.parallel_window_groups == 5
+    assert sched.parallel_max_per_group == 3
     # bad values keep the defaults
     h = make_handler(QUEUE_PARALLEL_WINDOW_S="garbage",
-                     QUEUE_PARALLEL_WINDOW_GROUPS="-1")
+                     QUEUE_PARALLEL_WINDOW_GROUPS="-1",
+                     QUEUE_PARALLEL_MAX_PER_GROUP="-3")
     assert h.parallel_window_s == 480.0 and h.parallel_window_groups == 2
+    assert h.parallel_max_per_group == 2
     # the old knobs do nothing anymore
     h = make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="0",
                      QUEUE_MULTI_SLOTS_MAX_OCCUPIED="9")
     assert h.parallel_window_s == 480.0 and h.parallel_window_groups == 2
+    assert h.parallel_max_per_group == 2
 
 
 def test_scan_stuck_warns_once_per_step(make_handler, caplog):

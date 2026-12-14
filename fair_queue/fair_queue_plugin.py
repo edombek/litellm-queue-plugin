@@ -29,7 +29,9 @@ Other configuration (env of the litellm container):
   QUEUE_PARALLEL_WINDOW_GROUPS    groups allowed inside a quiet window
                                   (default 2); more groups requesting
                                   within the window -> one request per
-                                  group (no parallelism). Window 0 = off
+                                  group. Window 0 = off
+  QUEUE_PARALLEL_MAX_PER_GROUP    slots one group may hold while the
+                                  window is quiet (default 2; 0 = no cap)
   QUEUE_MAX_PENDING     max queued waiters per model (default 64)
   QUEUE_HISTORY_LIMIT   dashboard history size (default 100)
   QUEUE_WAIT_TIMEOUT    max wait for a slot, seconds (default 900)
@@ -151,6 +153,15 @@ class FairQueueHandler(CustomLogger):
                 win_groups)
             win_groups = 2
         self.parallel_window_groups = win_groups
+        # how many slots one group may hold while the window is quiet
+        # (QUEUE_PARALLEL_MAX_PER_GROUP; 0 = no cap). A crowded window
+        # caps every group at one regardless.
+        cap = _env_int("QUEUE_PARALLEL_MAX_PER_GROUP", 2)
+        if cap < 0:
+            logger.warning(
+                "fair_queue: bad QUEUE_PARALLEL_MAX_PER_GROUP=%r, using 2", cap)
+            cap = 2
+        self.parallel_max_per_group = cap
         # a slot held this long without completing gets a warning log and a
         # dashboard flag: such a request is usually stuck outside the backend
         # (see the 2026-12-09 incident), and silence made it hard to see
@@ -206,6 +217,7 @@ class FairQueueHandler(CustomLogger):
                 park_ttl=self.park_ttl,
                 parallel_window_s=self.parallel_window_s,
                 parallel_window_groups=self.parallel_window_groups,
+                parallel_max_per_group=self.parallel_max_per_group,
             )
             self.schedulers[model] = sched
         return sched
@@ -427,6 +439,8 @@ class FairQueueHandler(CustomLogger):
                                    "parallel_window_s": self.parallel_window_s,
                                    "parallel_window_groups":
                                        self.parallel_window_groups,
+                                   "parallel_max_per_group":
+                                       self.parallel_max_per_group,
                                    "max_pending": self.max_pending,
                                    "wait_timeout": self.wait_timeout,
                                    "park_ttl": self.park_ttl},
