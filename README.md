@@ -21,10 +21,10 @@ State lives in the memory of one proxy process, so the proxy runs with
   `QUEUE_CAPACITY` slots - never more than N requests at the backend;
 - the queue groups by **user** (or key / session, `QUEUE_GROUP_BY`), so a
   user's own requests start in the order they were sent; parallelism follows
-  an activity window: while more than `QUEUE_PARALLEL_WINDOW_GROUPS` groups
-  (default 2) requested within `QUEUE_PARALLEL_WINDOW_S` seconds
-  (default 480), every group holds a single request; a quiet window lets a
-  group hold up to `QUEUE_PARALLEL_MAX_PER_GROUP` (default 2);
+  an activity window and an explicit tier table: the groups active within
+  `QUEUE_PARALLEL_WINDOW_S` seconds (default 480) pick the slots one group
+  may hold (`QUEUE_PARALLEL_TIERS`, default `1:0,2:2,3:1` - one group: all
+  slots, two: 2 each, three or more: 1 each);
 - between groups the order rotates by **last success**: a success moves a group
   to the tail, an error leaves the position unchanged, and groups without any
   success yet stand before all the served ones;

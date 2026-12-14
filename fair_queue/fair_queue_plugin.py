@@ -26,12 +26,12 @@ Other configuration (env of the litellm container):
   QUEUE_GROUP_BY        what a queue groups requests by:
                         "user" (default), "key" or "session"
   QUEUE_PARALLEL_WINDOW_S         activity window in seconds (default 480)
-  QUEUE_PARALLEL_WINDOW_GROUPS    groups allowed inside a quiet window
-                                  (default 2); more groups requesting
-                                  within the window -> one request per
-                                  group. Window 0 = off
-  QUEUE_PARALLEL_MAX_PER_GROUP    slots one group may hold while the
-                                  window is quiet (default 2; 0 = no cap)
+  QUEUE_PARALLEL_TIERS            groups-active -> slots one group may
+                                  hold (default "1:0,2:2,3:1": one group
+                                  -> all slots, two -> 2 each, three or
+                                  more -> 1 each; 0 = all slots; entries
+                                  above the table use its last entry).
+                                  Window 0 switches the check off
   QUEUE_MAX_PENDING     max queued waiters per model (default 64)
   QUEUE_HISTORY_LIMIT   dashboard history size (default 100)
   QUEUE_WAIT_TIMEOUT    max wait for a slot, seconds (default 900)
@@ -85,6 +85,11 @@ RID_KEY = "fair_queue_rid"
 # how long a registry entry may live if no post-hook ever fired (seconds)
 _REGISTRY_TTL = float(os.getenv("QUEUE_REGISTRY_TTL", "1900"))
 
+# how often every queue re-runs its dispatch loop (seconds): the activity
+# window expires on its own, and idle slots must be refilled without
+# waiting for the next arrival or release
+_REDISPATCH_EVERY_S = 1.0
+
 # past this age a finished request can no longer be matched to a backend
 # sample (the backend stops reporting it, and the poll picks it up within
 # seconds), so the join stops looking - keeps the every-tick scan cheap
@@ -115,6 +120,30 @@ def _env_capacities() -> dict[str, int]:
     return out
 
 
+def _env_tiers() -> dict[int, int]:
+    """Parse QUEUE_PARALLEL_TIERS "1:0,2:2,3:1" into {1: 0, 2: 2, 3: 1}.
+
+    Groups-active -> slots one group may hold (0 = all slots). Unset or
+    empty -> {} (the scheduler's default table applies). Bad entries are
+    skipped with a warning.
+    """
+    out: dict[int, int] = {}
+    raw = os.getenv("QUEUE_PARALLEL_TIERS", "").strip()
+    if not raw:
+        return out
+    for part in raw.split(","):
+        groups, sep, cap = part.partition(":")
+        try:
+            g, c = int(groups.strip()), int(cap.strip())
+            if not sep or g < 1 or c < 0:
+                raise ValueError
+        except ValueError:
+            logger.warning("fair_queue: bad QUEUE_PARALLEL_TIERS entry %r", part)
+            continue
+        out[g] = c
+    return out
+
+
 class FairQueueHandler(CustomLogger):
     def __init__(self) -> None:
         super().__init__()
@@ -134,34 +163,25 @@ class FairQueueHandler(CustomLogger):
             )
             group_by = "user"
         self.group_by = group_by
-        # rule 2: parallelism follows the activity window. Every arriving
-        # request marks its group inside a sliding window
-        # (QUEUE_PARALLEL_WINDOW_S seconds, default 480 = 8 min); while MORE
-        # than QUEUE_PARALLEL_WINDOW_GROUPS groups (default 2) requested
-        # within it, every group holds a single in-flight request; a quiet
-        # window lets groups double up. Window 0 switches the rule off.
-        win_s = _env_int("QUEUE_PARALLEL_WINDOW_S", 480)
-        if win_s < 0:
+        # rule 2: parallelism follows the activity window and an explicit
+        # tier table. Every arriving request marks its group inside a
+        # sliding window (QUEUE_PARALLEL_WINDOW_S seconds, default 480 =
+        # 8 min); the number of distinct groups inside the window selects
+        # the tier - the slots one group may hold
+        # (QUEUE_PARALLEL_TIERS, default "1:0,2:2,3:1": one group may take
+        # all slots, two groups up to 2 each, three or more one each;
+        # 0 = all slots). Window 0 switches the check off entirely.
+        _win_raw = os.getenv("QUEUE_PARALLEL_WINDOW_S", "480")
+        try:
+            win_s = float(_win_raw)
+            if win_s < 0:
+                raise ValueError
+        except ValueError:
             logger.warning(
-                "fair_queue: bad QUEUE_PARALLEL_WINDOW_S=%r, using 480", win_s)
-            win_s = 480
-        self.parallel_window_s = float(win_s)
-        win_groups = _env_int("QUEUE_PARALLEL_WINDOW_GROUPS", 2)
-        if win_groups < 0:
-            logger.warning(
-                "fair_queue: bad QUEUE_PARALLEL_WINDOW_GROUPS=%r, using 2",
-                win_groups)
-            win_groups = 2
-        self.parallel_window_groups = win_groups
-        # how many slots one group may hold while the window is quiet
-        # (QUEUE_PARALLEL_MAX_PER_GROUP; 0 = no cap). A crowded window
-        # caps every group at one regardless.
-        cap = _env_int("QUEUE_PARALLEL_MAX_PER_GROUP", 2)
-        if cap < 0:
-            logger.warning(
-                "fair_queue: bad QUEUE_PARALLEL_MAX_PER_GROUP=%r, using 2", cap)
-            cap = 2
-        self.parallel_max_per_group = cap
+                "fair_queue: bad QUEUE_PARALLEL_WINDOW_S=%r, using 480", _win_raw)
+            win_s = 480.0
+        self.parallel_window_s = win_s
+        self.parallel_tiers = _env_tiers()
         # a slot held this long without completing gets a warning log and a
         # dashboard flag: such a request is usually stuck outside the backend
         # (see the 2026-12-09 incident), and silence made it hard to see
@@ -181,6 +201,7 @@ class FairQueueHandler(CustomLogger):
         self.history: deque[dict] = deque(
             maxlen=_env_int("QUEUE_HISTORY_LIMIT", 100))
         self._ui_task: Optional[asyncio.Task] = None
+        self._redispatch_task: Optional[asyncio.Task] = None
 
         # optional: the backend's own per-request numbers (Strata publishes
         # /metrics: expert-cache VRAM hit rate, PCIe share).  History rows are
@@ -216,8 +237,7 @@ class FairQueueHandler(CustomLogger):
                 wait_timeout=self.wait_timeout,
                 park_ttl=self.park_ttl,
                 parallel_window_s=self.parallel_window_s,
-                parallel_window_groups=self.parallel_window_groups,
-                parallel_max_per_group=self.parallel_max_per_group,
+                parallel_tiers=self.parallel_tiers or None,
             )
             self.schedulers[model] = sched
         return sched
@@ -437,10 +457,10 @@ class FairQueueHandler(CustomLogger):
                            history_provider=self._history_snapshot,
                            limits={"group_by": self.group_by,
                                    "parallel_window_s": self.parallel_window_s,
-                                   "parallel_window_groups":
-                                       self.parallel_window_groups,
-                                   "parallel_max_per_group":
-                                       self.parallel_max_per_group,
+                                   "parallel_tiers": {
+                                       str(g): c for g, c in sorted(
+                                           (self.parallel_tiers
+                                            or FairScheduler.DEFAULT_TIERS).items())},
                                    "max_pending": self.max_pending,
                                    "wait_timeout": self.wait_timeout,
                                    "park_ttl": self.park_ttl},
@@ -454,6 +474,33 @@ class FairQueueHandler(CustomLogger):
             logger.info("fair_queue: dashboard on http://0.0.0.0:%d/queue", port)
         except Exception:  # the dashboard must never break the proxy
             logger.exception("fair_queue: dashboard failed to start")
+
+    def _ensure_redispatch(self, every: float = _REDISPATCH_EVERY_S) -> None:
+        """Lazily start the dispatch heartbeat (same event loop).
+
+        Grants depend on the activity window, which expires on its own:
+        without a heartbeat, a window turning quiet - or a parked
+        position expiring - would refill idle slots only at the next
+        arrival or release, which may be minutes away (a long prefill).
+        Once a second every queue re-runs its dispatch loop.
+        """
+        if self._redispatch_task is not None and not self._redispatch_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+
+            async def beat() -> None:
+                while True:
+                    await asyncio.sleep(every)
+                    try:
+                        for sched in list(self.schedulers.values()):
+                            sched.redispatch()
+                    except Exception:   # the beat must never die silently
+                        logger.exception("fair_queue: redispatch failed")
+
+            self._redispatch_task = loop.create_task(beat())
+        except RuntimeError:      # no loop here: the next call will try again
+            pass
 
     # ------------------------------------------------- backend per-request stats
 
@@ -699,6 +746,7 @@ class FairQueueHandler(CustomLogger):
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         self._purge_stale()
         self._ensure_ui()
+        self._ensure_redispatch()
         self._ensure_stats()
 
         model = str(data.get("model") or "")

@@ -176,6 +176,14 @@ function fmtWin(s) {
   if (s >= 60 && s % 60 === 0) return (s / 60) + "m";
   return s + "s";
 }
+function tiersTxt(t) {
+  // the explicit table, compact: "1->all, 2->2, 3+->1"
+  const ks = Object.keys(t || {}).map(Number).sort((a, b) => a - b);
+  return ks.map((g, i) => {
+    const last = i === ks.length - 1;
+    return g + (last ? "+" : "") + "->" + (t[g] === 0 ? "all" : t[g]);
+  }).join(", ");
+}
 function render(d) {
   const mode = d.group_by || "user";
   document.getElementById("summary").textContent =
@@ -185,8 +193,8 @@ function render(d) {
           + m.pending
           // the activity window is live state: show when it caps a queue
           // at one request per group (and how many groups it counted)
-          + (m.parallel_allowed ? "" : " - parallel off ("
-             + m.active_groups + " groups in window)")).join(" - ")
+          + (m.parallel_cap === 1 ? " - parallel off ("
+             + m.active_groups + " groups in window)" : "")).join(" - ")
       : "no live queues yet";
   // the active queue limits, right above the table: what the scheduler
   // enforces, so a row never has to be decoded from the config files
@@ -198,16 +206,9 @@ function render(d) {
     const parts = [
       "group by " + lim.group_by,
       lim.parallel_window_s > 0
-        ? "one request per group while more than "
-          + lim.parallel_window_groups + " groups request within "
-          + fmtWin(lim.parallel_window_s)
-          + (lim.parallel_max_per_group > 0
-            ? " - up to " + lim.parallel_max_per_group + " otherwise"
-            : " - no cap otherwise")
-        : (lim.parallel_max_per_group > 0
-          ? "window off - up to " + lim.parallel_max_per_group
-            + " requests per group"
-          : "window off - no per-group cap"),
+        ? "slots per group by groups in " + fmtWin(lim.parallel_window_s)
+          + ": " + tiersTxt(lim.parallel_tiers)
+        : "parallelism: no cap (window off)",
     ];
     if (d.models.length)
       parts.push("slots per model: " + d.models
@@ -364,15 +365,15 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
     """Predict the real start order of the waiting requests.
 
     The queue is a list of USERS and the activity window (rule 2) decides
-    how many slots one group may hold: while MORE groups requested within
-    the window than the limit allows, the queue is crowded and every group
-    holds a single request; in a quiet window a group may hold up to
-    parallel_max_per_group (None = no cap). A group at its limit keeps its
-    waiters queued, so they actually start AFTER the waiters of users
-    queued behind them. The simulation replays the dispatch loop on the
-    snapshot in two passes - like the dispatcher: first the groups that
-    hold NO slot (in queue order), and only when none of them waits the
-    doubling pass, under the snapshot's CURRENT window state (future
+    how many slots one group may hold: an explicit tier table maps the
+    number of distinct groups that requested within the window to the
+    slots one group may take (the snapshot carries the cap that is in
+    effect right now). A group at its cap keeps its waiters queued, so
+    they actually start AFTER the waiters of users queued behind them.
+    The simulation replays the dispatch loop on the snapshot in two
+    passes - like the dispatcher: first the groups that hold NO slot (in
+    queue order), and only when none of them waits the doubling pass,
+    under the snapshot's CURRENT cap (the window moves on its own; future
     arrivals unknowable); when no slot is free assume the oldest running
     request finishes successfully - it moves that user to the tail (fair
     rotation) and frees the slot.
@@ -387,8 +388,7 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
     waiters = {name: list(range(len(u["waiting_detail"])))
                for name, u in users.items()}
     running = {name: len(u["running"]) for name, u in users.items()}
-    parallel_ok = snap.get("parallel_allowed", True)
-    quiet_cap = snap.get("parallel_max_per_group", 2) or None
+    parallel_cap = snap.get("parallel_cap", 0)   # 0/None = no cap
     inflight, capacity = snap["inflight"], snap["capacity"]
 
     # running requests finish oldest-start first; each started request
@@ -405,11 +405,10 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
         while inflight < capacity:
             pick, wi = None, None
             for holders_pass in (False, True):
-                # rule 2: a crowded window holds every group at one slot;
-                # a quiet window up to parallel_max_per_group (None = none)
-                hold_cap = None
-                if holders_pass:
-                    hold_cap = 1 if not parallel_ok else quiet_cap
+                # rule 2: the snapshot's current cap - one slot per group
+                # while the window is crowded, more in a quiet one
+                # (None = no cap)
+                hold_cap = (parallel_cap or None) if holders_pass else None
                 for n in order:
                     if holders_pass:
                         if hold_cap is not None and running[n] >= hold_cap:
@@ -536,7 +535,7 @@ def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                 "capacity": snap["capacity"],
                 "inflight": snap["inflight"],
                 "pending": snap["pending"],
-                "parallel_allowed": snap.get("parallel_allowed", True),
+                "parallel_cap": snap.get("parallel_cap", 0),
                 "active_groups": snap.get("active_groups", 0),
             })
             rows.extend(_rows(name, sched))

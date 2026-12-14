@@ -21,13 +21,12 @@ requests in this picture are made up.*
 
 Above the tables there is a one-line summary: busy slots and waiting requests
 per queued model - plus a `parallel off (N groups in window)` marker on any
-model whose activity window is crowded right now (more groups requested
-within it than `QUEUE_PARALLEL_WINDOW_GROUPS` allows, so every group holds a
-single request). Right below it, above the live table, a line spells out
-the **active queue limits**: the identity the queue is built on
-(`QUEUE_GROUP_BY`), the parallelism window (`QUEUE_PARALLEL_WINDOW_S` /
-`QUEUE_PARALLEL_WINDOW_GROUPS`) with the quiet-window cap
-(`QUEUE_PARALLEL_MAX_PER_GROUP`), the slots per model (`QUEUE_CAPACITY` /
+model the tier table currently caps at a single slot per group (N groups are
+active within the window). Right below it, above the live table, a line spells
+out the **active queue limits**: the identity the queue is built on
+(`QUEUE_GROUP_BY`), the activity window (`QUEUE_PARALLEL_WINDOW_S`) with the
+explicit tier table (`QUEUE_PARALLEL_TIERS`, shown as `1->all, 2->2, 3+->1`),
+the slots per model (`QUEUE_CAPACITY` /
 `QUEUE_MODEL_CAPACITY`), the waiting cap (`QUEUE_MAX_PENDING`), the wait
 timeout (`QUEUE_WAIT_TIMEOUT`) and how long a dropped client keeps its place
 (`QUEUE_PARK_TTL`).

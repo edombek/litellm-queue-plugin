@@ -96,7 +96,7 @@ async def main():
         lambda: {"qwen4-35b-a3b": a, "qwen3.6-mini": b},
         group_by="user", history_provider=lambda: hist,
         limits={"group_by": "user", "parallel_window_s": 480.0,
-                "parallel_window_groups": 2, "parallel_max_per_group": 2,
+                "parallel_tiers": {"1": 0, "2": 2, "3": 1},
                 "max_pending": 64,
                 "wait_timeout": 900.0, "park_ttl": 120.0})
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1",

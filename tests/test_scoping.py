@@ -20,8 +20,7 @@ _QUEUE_ENV_KEYS = (
     "QUEUE_MODELS", "QUEUE_SKIP_MODELS", "QUEUE_MODEL_CAPACITY",
     "QUEUE_GROUP_BY", "QUEUE_PARALLEL_WINDOW_S", "QUEUE_HISTORY_LIMIT",
     "QUEUE_PARK_TTL", "QUEUE_CSV_LOG", "QUEUE_BACKEND_STATS_URL",
-    "QUEUE_STUCK_WARN_S", "QUEUE_PARALLEL_WINDOW_GROUPS",
-    "QUEUE_PARALLEL_MAX_PER_GROUP",
+    "QUEUE_STUCK_WARN_S", "QUEUE_PARALLEL_TIERS",
 )
 
 
@@ -29,7 +28,7 @@ class _FakeSched:
     """A snapshot with a single long-running row, for the stuck warning."""
 
     def snapshot(self):
-        return {"capacity": 2, "inflight": 1, "parallel_allowed": True,
+        return {"capacity": 2, "inflight": 1, "parallel_cap": 0,
                 "order": ["alice"],
                 "users": [{"user": "alice", "succeeded": False,
                            "inflight": 1, "waiting": 0,
@@ -39,35 +38,72 @@ class _FakeSched:
                            "waiting_detail": []}]}
 
 
-def test_parallel_window_settings(make_handler):
-    """QUEUE_PARALLEL_WINDOW_S / _GROUPS / QUEUE_PARALLEL_MAX_PER_GROUP
-    reach the scheduler; defaults are 480 s, 2 groups and a cap of 2;
-    garbage or negatives fall back; the removed
-    QUEUE_MAX_PARALLEL_PER_GROUP / QUEUE_MULTI_SLOTS_MAX_OCCUPIED knobs
-    are ignored entirely."""
+def test_parallel_tiers_settings(make_handler):
+    """QUEUE_PARALLEL_WINDOW_S / QUEUE_PARALLEL_TIERS reach the scheduler;
+    the default table is 1:0, 2:2, 3:1; a parsed table replaces it;
+    garbage entries are skipped; the removed
+    QUEUE_MAX_PARALLEL_PER_GROUP / QUEUE_MULTI_SLOTS_MAX_OCCUPIED /
+    QUEUE_PARALLEL_WINDOW_GROUPS / QUEUE_PARALLEL_MAX_PER_GROUP knobs are
+    ignored entirely."""
+    from fair_queue.scheduler import FairScheduler
+
     h = make_handler()
     assert h.parallel_window_s == 480.0
-    assert h.parallel_window_groups == 2
-    assert h.parallel_max_per_group == 2
-    h = make_handler(QUEUE_PARALLEL_WINDOW_S="60",
-                     QUEUE_PARALLEL_WINDOW_GROUPS="5",
-                     QUEUE_PARALLEL_MAX_PER_GROUP="3")
-    assert h.parallel_window_s == 60.0 and h.parallel_window_groups == 5
+    assert h.parallel_tiers == {}                  # the default lives below
     sched = h._scheduler_for("model-a")
-    assert sched.parallel_window_s == 60.0
-    assert sched.parallel_window_groups == 5
-    assert sched.parallel_max_per_group == 3
-    # bad values keep the defaults
+    assert sched.parallel_tiers == FairScheduler.DEFAULT_TIERS
+    assert sched.parallel_tiers == {1: 0, 2: 2, 3: 1}
+
+    h = make_handler(QUEUE_PARALLEL_WINDOW_S="60",
+                     QUEUE_PARALLEL_TIERS="1:0,2:3,5:1")
+    assert h.parallel_window_s == 60.0
+    assert h.parallel_tiers == {1: 0, 2: 3, 5: 1}
+    sched = h._scheduler_for("model-a")
+    assert sched.parallel_tiers == {1: 0, 2: 3, 5: 1}
+
+    # bad values keep the defaults; bad entries are skipped
     h = make_handler(QUEUE_PARALLEL_WINDOW_S="garbage",
-                     QUEUE_PARALLEL_WINDOW_GROUPS="-1",
-                     QUEUE_PARALLEL_MAX_PER_GROUP="-3")
-    assert h.parallel_window_s == 480.0 and h.parallel_window_groups == 2
-    assert h.parallel_max_per_group == 2
+                     QUEUE_PARALLEL_TIERS="x:1,2:-1,3")
+    assert h.parallel_window_s == 480.0
+    assert h.parallel_tiers == {}
     # the old knobs do nothing anymore
     h = make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="0",
-                     QUEUE_MULTI_SLOTS_MAX_OCCUPIED="9")
-    assert h.parallel_window_s == 480.0 and h.parallel_window_groups == 2
-    assert h.parallel_max_per_group == 2
+                     QUEUE_MULTI_SLOTS_MAX_OCCUPIED="9",
+                     QUEUE_PARALLEL_WINDOW_GROUPS="7",
+                     QUEUE_PARALLEL_MAX_PER_GROUP="9")
+    assert h.parallel_window_s == 480.0 and h.parallel_tiers == {}
+
+
+@pytest.mark.asyncio
+async def test_redispatch_heartbeat_refills_the_queue(make_handler):
+    """The plugin's heartbeat re-runs dispatch on every queue: a window
+    turning quiet with waiters queued and slots idle refills them within
+    one beat - no arrival or release required."""
+    from fair_queue.scheduler import FairScheduler
+
+    h = make_handler(QUEUE_PARALLEL_WINDOW_S="0.15",
+                     QUEUE_PARALLEL_TIERS="1:2,2:1", QUEUE_CAPACITY="4")
+    sched = h._scheduler_for("model-a")
+    assert isinstance(sched, FairScheduler)
+    holder = asyncio.ensure_future(sched.acquire("U"))
+    await asyncio.sleep(0.02)
+    other = asyncio.ensure_future(sched.acquire("V"))
+    await other                                     # V takes and frees a slot
+    blocked = asyncio.ensure_future(sched.acquire("U"))
+    await asyncio.sleep(0.02)
+    assert sched.snapshot()["pending"] == 1         # U's second waits (cap 1)
+    await asyncio.sleep(0.2)                        # window expires
+    assert sched.snapshot()["parallel_cap"] == 2    # quiet again: cap 2
+    h._ensure_redispatch(every=0.02)
+    await asyncio.sleep(0.08)                       # a beat or two
+    snap = sched.snapshot()
+    u = next(x for x in snap["users"] if x["user"] == "U")
+    assert u["inflight"] == 2 and u["waiting"] == 0  # the beat granted it
+    assert snap["pending"] == 0
+    holder.cancel()
+    blocked.cancel()
+    await asyncio.gather(holder, blocked, return_exceptions=True)
+    h._redispatch_task.cancel()
 
 
 def test_scan_stuck_warns_once_per_step(make_handler, caplog):
