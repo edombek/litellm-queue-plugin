@@ -30,18 +30,19 @@ OUT = str(Path(__file__).resolve().parent.parent / "docs" /
 
 
 async def main():
-    a = FairScheduler(capacity=4, park_ttl=120, max_per_group=2)
-    b = FairScheduler(capacity=2, park_ttl=120, max_per_group=2)
+    a = FairScheduler(capacity=4, park_ttl=120)
+    b = FairScheduler(capacity=2, park_ttl=120)
     held = []
     for info in ({"user": "alice", "session": "chat-a1"},
-                 {"user": "alice", "session": "chat-a2"},   # cap=2: both run
-                 {"user": "bob", "session": "chat-a3"}):
+                 {"user": "bob", "session": "chat-a3"},
+                 {"user": "carol", "session": "chat-a5"}):
         held.append(asyncio.create_task(
             a.acquire(info["user"], dict(info))))
         await asyncio.sleep(0.05)
-    # alice's third chat: the cap holds it back while a slot sits idle
+    # three groups requested within the window: it is crowded, so alice's
+    # second chat waits while a slot sits idle (parallel off)
     held.append(asyncio.create_task(
-        a.acquire("alice", {"user": "alice", "session": "chat-a4"})))
+        a.acquire("alice", {"user": "alice", "session": "chat-a2"})))
     await asyncio.sleep(0.05)
 
     for info in ({"user": "frank", "session": "chat-b1"},
@@ -94,7 +95,8 @@ async def main():
     app = create_app(
         lambda: {"qwen4-35b-a3b": a, "qwen3.6-mini": b},
         group_by="user", history_provider=lambda: hist,
-        limits={"group_by": "user", "max_per_group": 2, "max_pending": 64,
+        limits={"group_by": "user", "parallel_window_s": 480.0,
+                "parallel_window_groups": 2, "max_pending": 64,
                 "wait_timeout": 900.0, "park_ttl": 120.0})
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1",
                                            port=4011, log_level="error"))

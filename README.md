@@ -19,9 +19,12 @@ State lives in the memory of one proxy process, so the proxy runs with
 
 - one queue per queued model (`QUEUE_MODELS` / `QUEUE_SKIP_MODELS`),
   `QUEUE_CAPACITY` slots - never more than N requests at the backend;
-- the queue groups by **user** (or key / session, `QUEUE_GROUP_BY`): at most
-  `QUEUE_MAX_PARALLEL_PER_GROUP` in-flight requests per group (default 1,
-  0 = no cap), so a user's own requests start in the order they were sent;
+- the queue groups by **user** (or key / session, `QUEUE_GROUP_BY`), so a
+  user's own requests start in the order they were sent; parallelism follows
+  an activity window: while more than `QUEUE_PARALLEL_WINDOW_GROUPS` groups
+  (default 2) requested within `QUEUE_PARALLEL_WINDOW_S` seconds
+  (default 480), every group holds a single request; a quiet window lets a
+  group double up;
 - between groups the order rotates by **last success**: a success moves a group
   to the tail, an error leaves the position unchanged, and groups without any
   success yet stand before all the served ones;

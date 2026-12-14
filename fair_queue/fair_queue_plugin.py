@@ -25,6 +25,11 @@ Other configuration (env of the litellm container):
   QUEUE_CAPACITY        default slots per queued model (default 2)
   QUEUE_GROUP_BY        what a queue groups requests by:
                         "user" (default), "key" or "session"
+  QUEUE_PARALLEL_WINDOW_S         activity window in seconds (default 480)
+  QUEUE_PARALLEL_WINDOW_GROUPS    groups allowed inside a quiet window
+                                  (default 2); more groups requesting
+                                  within the window -> one request per
+                                  group (no parallelism). Window 0 = off
   QUEUE_MAX_PENDING     max queued waiters per model (default 64)
   QUEUE_HISTORY_LIMIT   dashboard history size (default 100)
   QUEUE_WAIT_TIMEOUT    max wait for a slot, seconds (default 900)
@@ -127,31 +132,25 @@ class FairQueueHandler(CustomLogger):
             )
             group_by = "user"
         self.group_by = group_by
-        # rule 2: how many requests one queue group may hold in flight at
-        # once per model (QUEUE_MAX_PARALLEL_PER_GROUP; 0 = no cap - a group
-        # with several chats may take all the slots). Its own requests still
-        # start in arrival order, and the order between groups (newcomers
-        # first, rotation by last success) is unchanged
-        _mpg_raw = os.getenv("QUEUE_MAX_PARALLEL_PER_GROUP", "").strip()
-        if _mpg_raw:
-            try:
-                _mpg = int(_mpg_raw)
-            except ValueError:
-                _mpg = 1
-            self.max_per_group = _mpg if _mpg >= 0 else 1
-        else:
-            self.max_per_group = 1
-        # rule 2b: a group may hold several requests at once only while the
-        # whole queue is no busier than this many occupied slots
-        # (QUEUE_MULTI_SLOTS_MAX_OCCUPIED); unset = the gate is off
-        _mmo_raw = os.getenv("QUEUE_MULTI_SLOTS_MAX_OCCUPIED", "").strip()
-        self.multi_max_occupied = None
-        if _mmo_raw:
-            try:
-                _mmo = int(_mmo_raw)
-            except ValueError:
-                _mmo = -1
-            self.multi_max_occupied = _mmo if _mmo >= 0 else None
+        # rule 2: parallelism follows the activity window. Every arriving
+        # request marks its group inside a sliding window
+        # (QUEUE_PARALLEL_WINDOW_S seconds, default 480 = 8 min); while MORE
+        # than QUEUE_PARALLEL_WINDOW_GROUPS groups (default 2) requested
+        # within it, every group holds a single in-flight request; a quiet
+        # window lets groups double up. Window 0 switches the rule off.
+        win_s = _env_int("QUEUE_PARALLEL_WINDOW_S", 480)
+        if win_s < 0:
+            logger.warning(
+                "fair_queue: bad QUEUE_PARALLEL_WINDOW_S=%r, using 480", win_s)
+            win_s = 480
+        self.parallel_window_s = float(win_s)
+        win_groups = _env_int("QUEUE_PARALLEL_WINDOW_GROUPS", 2)
+        if win_groups < 0:
+            logger.warning(
+                "fair_queue: bad QUEUE_PARALLEL_WINDOW_GROUPS=%r, using 2",
+                win_groups)
+            win_groups = 2
+        self.parallel_window_groups = win_groups
         # a slot held this long without completing gets a warning log and a
         # dashboard flag: such a request is usually stuck outside the backend
         # (see the 2026-12-09 incident), and silence made it hard to see
@@ -205,8 +204,8 @@ class FairQueueHandler(CustomLogger):
                 max_pending=self.max_pending,
                 wait_timeout=self.wait_timeout,
                 park_ttl=self.park_ttl,
-                max_per_group=self.max_per_group,
-                multi_max_occupied=self.multi_max_occupied,
+                parallel_window_s=self.parallel_window_s,
+                parallel_window_groups=self.parallel_window_groups,
             )
             self.schedulers[model] = sched
         return sched
@@ -425,9 +424,9 @@ class FairQueueHandler(CustomLogger):
                 create_app(self.get_schedulers, group_by=self.group_by,
                            history_provider=self._history_snapshot,
                            limits={"group_by": self.group_by,
-                                   "max_per_group": self.max_per_group,
-                                   "multi_max_occupied":
-                                       self.multi_max_occupied,
+                                   "parallel_window_s": self.parallel_window_s,
+                                   "parallel_window_groups":
+                                       self.parallel_window_groups,
                                    "max_pending": self.max_pending,
                                    "wait_timeout": self.wait_timeout,
                                    "park_ttl": self.park_ttl},

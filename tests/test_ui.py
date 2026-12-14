@@ -42,7 +42,8 @@ async def test_dashboard_stats_and_rows():
         assert r.status_code == 200
         data = r.json()
         assert data["models"] == [
-            {"model": "model-a", "capacity": 1, "inflight": 1, "pending": 1}
+            {"model": "model-a", "capacity": 1, "inflight": 1, "pending": 1,
+             "parallel_allowed": True, "active_groups": 2}
         ]
 
         by_state = {row["state"] for row in data["rows"]}
@@ -138,8 +139,10 @@ async def test_two_models_draw_free_slots_and_number_separately():
     """Queues stay separate on the page: each model draws its own free-slot
     rows and numbers its own waiters from 1 - one model's state never shifts
     another model's rows."""
-    a = FairScheduler(capacity=2)      # the rule holds alice's second chat
-    b = FairScheduler(capacity=1)      # back, so model-a shows a free slot
+    # a crowded window holds alice's second chat back, so model-a shows a
+    # free slot next to it
+    a = FairScheduler(capacity=2, parallel_window_groups=0)
+    b = FairScheduler(capacity=1)
     hold_a = asyncio.create_task(
         a.acquire("alice", {"user": "alice", "session": "chat-1"}))
     await asyncio.sleep(0.05)
@@ -216,22 +219,25 @@ async def test_same_user_in_two_queues_is_predicted_per_queue():
 
 
 @pytest.mark.asyncio
-async def test_prediction_holds_a_capped_group_back():
-    """With QUEUE_MAX_PARALLEL_PER_GROUP=2 a group holding two slots does
-    not take the next free one: its third waiter is predicted behind the
-    other groups' waiters - the simulator knows the cap, not just the
-    boolean 'is it running at all'."""
-    sched = FairScheduler(capacity=4, max_per_group=2)
+async def test_prediction_holds_a_crowded_windows_backlog_back():
+    """With the window crowded (more groups than the limit) a group's
+    backlog does not take the next free slot while a slot-less group
+    waits: the third waiter is predicted behind the other groups'
+    waiters - the simulator knows the window state, not just the boolean
+    'is it running at all'."""
+    sched = FairScheduler(capacity=4, parallel_window_groups=1)
     tasks = []
+    # alice alone doubles up while the window is quiet...
     for who, s in (("alice", "c1"), ("alice", "c2"),
-                   ("bob", "c1"), ("bob", "c2")):
+                   # ...then bob and carol crowd it out
+                   ("bob", "c1"), ("carol", "c1")):
         tasks.append(asyncio.create_task(
             sched.acquire(who, {"user": who, "session": s})))
         await asyncio.sleep(0.05)
-    tasks.append(asyncio.create_task(          # queue full: carol waits
-        sched.acquire("carol", {"user": "carol"})))
+    tasks.append(asyncio.create_task(          # queue full: dave waits
+        sched.acquire("dave", {"user": "dave"})))
     await asyncio.sleep(0.05)
-    tasks.append(asyncio.create_task(          # alice's cap blocks her third
+    tasks.append(asyncio.create_task(          # alice's backlog waits too
         sched.acquire("alice", {"user": "alice", "session": "c3"})))
     await asyncio.sleep(0.05)
 
@@ -246,18 +252,19 @@ async def test_prediction_holds_a_capped_group_back():
     assert len([r for r in data["rows"] if r["state"] == "running"]) == 4
     waiters = [(r["user"], r["pos"]) for r in data["rows"]
                if r["state"] == "waiting"]
-    # carol takes a slot the moment any running request finishes; alice's
-    # capped third chat only after one of HER two releases
-    assert waiters == [("carol", 1), ("alice", 2)]
+    # dave holds NO slot: he takes a slot the moment any running request
+    # finishes; alice's third chat only after one of HER two releases
+    assert waiters == [("dave", 1), ("alice", 2)]
 
 
 @pytest.mark.asyncio
 async def test_stats_carry_the_active_limits_for_the_header_line():
     """The limits shown above the live table travel in the stats payload:
-    group identity, per-group in-flight cap, waiting cap, wait timeout and
+    group identity, the activity window, waiting cap, wait timeout and
     park TTL - whatever the app was built with."""
     sched = FairScheduler(capacity=2)
-    limits = {"group_by": "user", "max_per_group": 2, "max_pending": 64,
+    limits = {"group_by": "user", "parallel_window_s": 480.0,
+              "parallel_window_groups": 2, "max_pending": 64,
               "wait_timeout": 900.0, "park_ttl": 120.0}
     app = create_app(lambda: {"model-a": sched}, limits=limits)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
@@ -304,7 +311,8 @@ class _FakeSched:
 
     def __init__(self, elapsed):
         self._snap = {
-            "capacity": 2, "inflight": 1, "pending": 0, "max_per_group": 1,
+            "capacity": 2, "inflight": 1, "pending": 0,
+            "parallel_allowed": True, "active_groups": 1,
             "order": ["alice"],
             "users": [{"user": "alice", "succeeded": False, "inflight": 1,
                        "waiting": 0,
@@ -319,12 +327,12 @@ class _FakeSched:
 
 
 @pytest.mark.asyncio
-async def test_prediction_waits_for_a_calm_queue_to_double_up():
-    """With the gate at 2 and three slots busy, a group holding one slot
-    is predicted AFTER the other groups' waiters: doubling up resumes only
-    once the simulator sees the queue calm again (the same rule as the
-    dispatcher)."""
-    sched = FairScheduler(capacity=4, max_per_group=4, multi_max_occupied=2)
+async def test_prediction_closes_the_doubling_pass_on_a_crowded_window():
+    """Crowded window (4 groups active, the limit is the default 2): the
+    simulator closes the doubling pass exactly like the dispatcher - a
+    holder's second request is predicted only as a slot-less grant, after
+    the slot-less groups' waiters."""
+    sched = FairScheduler(capacity=4)
     tasks = []
     for who in ("alice", "alice", "bob", "dave"):   # queue full: occ 4
         tasks.append(asyncio.create_task(a_who(who, sched)))
@@ -344,7 +352,7 @@ async def test_prediction_waits_for_a_calm_queue_to_double_up():
 
     waiters = [(r["user"], r["pos"]) for r in data["rows"]
                if r["state"] == "waiting"]
-    # bob's second waits behind carol's first: occ 3 > gate 2
+    # carol holds NO slot, bob's second does not: carol is predicted first
     assert waiters == [("carol", 1), ("bob", 2)]
 
 
@@ -427,9 +435,9 @@ async def test_dashboard_history_and_group_mode():
 async def test_free_slots_are_drawn_between_running_and_queue():
     """Idle slots show up as rows between the running rows and the waiting
     ones, so the free capacity is visible at a glance.  A waiting row next
-    to free slots happens when the one-per-group rule blocks a user whose
-    first request already runs - its second chat waits with slots idle."""
-    sched = FairScheduler(capacity=3)
+    to free slots happens when a crowded window blocks a user whose first
+    request already runs - her second chat waits with slots idle."""
+    sched = FairScheduler(capacity=3, parallel_window_groups=0)
     hold = asyncio.create_task(
         sched.acquire("alice", {"user": "alice", "session": "chat-1"}))
     await asyncio.sleep(0.05)

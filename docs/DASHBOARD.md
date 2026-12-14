@@ -20,14 +20,16 @@ on an internal interface only.
 requests in this picture are made up.*
 
 Above the tables there is a one-line summary: busy slots and waiting requests
-per queued model. Right below it, above the live table, a line spells out
+per queued model - plus a `parallel off (N groups in window)` marker on any
+model whose activity window is crowded right now (more groups requested
+within it than `QUEUE_PARALLEL_WINDOW_GROUPS` allows, so every group holds a
+single request). Right below it, above the live table, a line spells out
 the **active queue limits**: the identity the queue is built on
-(`QUEUE_GROUP_BY`), how many requests a group may hold in flight
-(`QUEUE_MAX_PARALLEL_PER_GROUP`), the slots per model (`QUEUE_CAPACITY` /
+(`QUEUE_GROUP_BY`), the parallelism window (`QUEUE_PARALLEL_WINDOW_S` /
+`QUEUE_PARALLEL_WINDOW_GROUPS`), the slots per model (`QUEUE_CAPACITY` /
 `QUEUE_MODEL_CAPACITY`), the waiting cap (`QUEUE_MAX_PENDING`), the wait
 timeout (`QUEUE_WAIT_TIMEOUT`) and how long a dropped client keeps its place
-(`QUEUE_PARK_TTL`); with `QUEUE_MULTI_SLOTS_MAX_OCCUPIED` set it also states
-while a group may hold several slots (the queue no busier than that many).
+(`QUEUE_PARK_TTL`).
 
 If a running row is held longer than `QUEUE_STUCK_WARN_S` (default 900 s),
 a warning appears above the table naming the rows and their hold time: a
@@ -38,8 +40,8 @@ the backend's own live state.
 ## Live table
 
 Current requests, one list across all queues: **every running request first**
-(whatever model it belongs to - with `QUEUE_MAX_PARALLEL_PER_GROUP` above
-1 one user can hold several slots and show several running rows), then that
+(whatever model it belongs to - in a quiet activity window one user can hold
+several slots and show several running rows), then that
 model's **free slots**, then the waiters **in predicted start order** (the
 page runs the same ordering logic as the dispatcher, so the prediction is
 not a guess), then parked positions at the bottom. A column whose every

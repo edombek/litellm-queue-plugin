@@ -43,8 +43,8 @@ Related proxy settings the plugin depends on, but does not own:
 | `QUEUE_MODELS` | `*` | comma-separated model_names to queue; `*` = every model |
 | `QUEUE_SKIP_MODELS` | *(empty)* | comma-separated model_names that bypass the queue (wins over `QUEUE_MODELS`) |
 | `QUEUE_GROUP_BY` | `user` | queue identity: `user` (auth user_id / key identity), `key` (the exact credential, hashed), `session` (`metadata.session_id`; falls back to per-call id) |
-| `QUEUE_MAX_PARALLEL_PER_GROUP` | `1` | how many requests one group may hold in flight at once, per model: `1` = one (strict FIFO inside it); `2` = up to two in parallel; `0` = no cap - a group may take all the free slots. Its own requests always start in arrival order, the order between groups is unchanged |
-| `QUEUE_MULTI_SLOTS_MAX_OCCUPIED` | unset | while the queue as a whole is no busier than this many occupied slots, a group may hold several requests at once - checked at the moment it takes the extra slot, on top of `QUEUE_MAX_PARALLEL_PER_GROUP`; `0` = never; unset = the gate is off |
+| `QUEUE_PARALLEL_WINDOW_S` | `480` | the activity window in seconds (480 = 8 min): every arriving request marks its group inside it. While MORE than `QUEUE_PARALLEL_WINDOW_GROUPS` groups requested within the window, every group holds a single in-flight request (no parallelism); a quiet window lets groups double up. `0` switches the rule off |
+| `QUEUE_PARALLEL_WINDOW_GROUPS` | `2` | how many distinct groups inside the window keep it quiet - the limit above which parallelism is blocked per group |
 | `QUEUE_STUCK_WARN_S` | `900` | a running row held longer than this is flagged above the queue table and warned in the log (with the backend's own state): such a request is usually stuck outside the backend |
 | `QUEUE_MAX_PENDING` | `64` | max waiters per model queue; beyond it - instant 503 |
 | `QUEUE_WAIT_TIMEOUT` | `900` | max seconds a request waits for a slot; then 503 |

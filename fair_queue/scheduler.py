@@ -2,14 +2,15 @@
 
 Rules (see AGREEMENTS.md):
   * `capacity` slots in total;
-  * at most `max_per_group` in-flight requests per user (default 1, i.e.
-    `QUEUE_MAX_PARALLEL_PER_GROUP`); 0 lifts the cap - a group may then hold
-    several slots at once. Either way its own requests still start in
-    arrival order -> strict FIFO order inside a user;
-  * holding SEVERAL requests is a luxury while the queue is light: with
-    `multi_max_occupied` set, a group that already holds a request may take
-    another only while the queue is no busier than that many occupied
-    slots (`QUEUE_MULTI_SLOTS_MAX_OCCUPIED`); unset = the gate is off;
+  * parallelism follows the activity window: every arriving request marks
+    its group inside a sliding window (`parallel_window_s`, default 480 s -
+    `QUEUE_PARALLEL_WINDOW_S`). While MORE than `parallel_window_groups`
+    groups (default 2 - `QUEUE_PARALLEL_WINDOW_GROUPS`) requested within
+    it, every group holds a SINGLE in-flight request; at or below that
+    many active groups the window is quiet and a group may double up.
+    Window 0 switches the rule off (doubling never blocked). Either way a
+    group's own requests still start in arrival order -> strict FIFO
+    order inside a user;
   * a free slot goes to a group that holds NO slot before any group that
     already holds one doubles up: doubling is allowed only while no
     slot-less group has a waiting request (parked ones do not block);
@@ -58,15 +59,15 @@ class FairScheduler:
         max_pending: Optional[int] = None,
         wait_timeout: Optional[float] = None,
         park_ttl: Optional[float] = None,
-        max_per_group: int = 1,
-        multi_max_occupied: Optional[int] = None,
+        parallel_window_s: float = 480.0,
+        parallel_window_groups: int = 2,
     ) -> None:
         if capacity < 1:
             raise ValueError("capacity must be >= 1")
-        if max_per_group < 0:
-            raise ValueError("max_per_group must be >= 0 (0 = unlimited)")
-        if multi_max_occupied is not None and multi_max_occupied < 0:
-            raise ValueError("multi_max_occupied must be >= 0 or None")
+        if parallel_window_s < 0:
+            raise ValueError("parallel_window_s must be >= 0")
+        if parallel_window_groups < 0:
+            raise ValueError("parallel_window_groups must be >= 0")
         self.capacity = capacity
         self.max_pending = max_pending
         self.wait_timeout = wait_timeout
@@ -74,14 +75,16 @@ class FairScheduler:
         # an identical retry reattaches and continues from the same place.
         # None = never park (positions are dropped on cancel).
         self.park_ttl = park_ttl
-        # rule 2 of the queue: a group holds at most max_per_group in-flight
-        # requests (QUEUE_MAX_PARALLEL_PER_GROUP); 0 lifts the cap - a group
-        # with several chats may then take all the free slots. Either way its
-        # own requests still start in arrival order
-        self.max_per_group = max_per_group
-        # rule 2b: doubling up is allowed only while the queue is no busier
-        # than this many occupied slots; None switches the gate off
-        self.multi_max_occupied = multi_max_occupied
+        # rule 2: the activity window. Every arrival refreshes its group's
+        # place inside it; while more than `parallel_window_groups` groups
+        # requested within `parallel_window_s` seconds the window is busy
+        # and every group holds a single request (no parallelism); quiet
+        # window (at or below the limit) lets a group double up. 0 seconds
+        # switches the rule off - doubling is then never blocked.
+        self.parallel_window_s = float(parallel_window_s)
+        self.parallel_window_groups = parallel_window_groups
+        # group -> time.monotonic() of its latest request within the window
+        self._last_seen: Dict[str, float] = {}
 
         # Ordering invariant of self._order:
         #   newcomers (ever_succeeded=False) first, in arrival order,
@@ -139,6 +142,32 @@ class FairScheduler:
             except ValueError:
                 pass
 
+    # ------------------------------------------------------- activity window
+
+    def _prune_window(self, now: float) -> None:
+        if self.parallel_window_s <= 0:
+            self._last_seen.clear()
+            return
+        cutoff = now - self.parallel_window_s
+        for u in [u for u, ts in self._last_seen.items() if ts < cutoff]:
+            del self._last_seen[u]
+
+    def _active_groups(self, now: float) -> int:
+        """Distinct groups whose latest request is inside the window."""
+        if self.parallel_window_s <= 0:
+            return 0
+        self._prune_window(now)
+        return len(self._last_seen)
+
+    def _parallel_allowed(self, now: float) -> bool:
+        """True while the window is quiet - at most `parallel_window_groups`
+        groups requested within it, so a group may hold several requests.
+        More groups than that: the queue is crowded, every group holds a
+        single request. Window 0 (rule off): always allowed."""
+        if self.parallel_window_s <= 0:
+            return True
+        return self._active_groups(now) <= self.parallel_window_groups
+
     # ------------------------------------------------------------- dispatch
 
     def _grantable_head(self, st: _UserState, now: float) -> bool:
@@ -172,21 +201,18 @@ class FairScheduler:
         Two passes keep a group that already holds a slot from cutting
         ahead of a group that holds none: `holders=False` looks for
         slot-less groups first; `holders=True` runs only when no slot-less
-        group is waiting - then a group below max_per_group may double up
-        (with the gate set, only while the queue is no busier than
-        multi_max_occupied).
+        group is waiting - then a group may double up, but only while the
+        activity window is quiet (rule 2): a crowded window caps every
+        group at a single in-flight request, so the doubling pass finds
+        nothing at all.
         """
+        if holders and not self._parallel_allowed(now):
+            return None   # window crowded: one request per group
         for user in self._order:
             st = self._users[user]
             if not self._grantable_head(st, now):
                 continue
-            if holders:
-                if self.max_per_group != 0 and st.inflight >= self.max_per_group:
-                    continue
-                if (st.inflight > 0 and self.multi_max_occupied is not None
-                        and self._inflight > self.multi_max_occupied):
-                    continue
-            elif st.inflight != 0:
+            if not holders and st.inflight != 0:
                 continue
             return (user, st)
         return None
@@ -246,6 +272,11 @@ class FairScheduler:
         held.
         """
         st = self._get_or_create(user)
+        # rule 2: every arrival refreshes its group's place inside the
+        # activity window - the parallelism decision is re-taken on each
+        # arriving request, not only when a slot frees
+        if self.parallel_window_s > 0:
+            self._last_seen[user] = time.monotonic()
         entry = None
         fut = None
         if key is not None:
@@ -367,8 +398,10 @@ class FairScheduler:
             "inflight": self._inflight,
             "pending": self._pending,
             "capacity": self.capacity,
-            "max_per_group": self.max_per_group,
-            "multi_max_occupied": self.multi_max_occupied,
+            "parallel_window_s": self.parallel_window_s,
+            "parallel_window_groups": self.parallel_window_groups,
+            "active_groups": self._active_groups(now),
+            "parallel_allowed": self._parallel_allowed(now),
             "order": [u["user"] for u in users],
             "users": users,
         }

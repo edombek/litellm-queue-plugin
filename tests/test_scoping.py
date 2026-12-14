@@ -18,9 +18,9 @@ import pytest
 # each build so repeated make_handler() calls in one test stay independent
 _QUEUE_ENV_KEYS = (
     "QUEUE_MODELS", "QUEUE_SKIP_MODELS", "QUEUE_MODEL_CAPACITY",
-    "QUEUE_GROUP_BY", "QUEUE_MAX_PARALLEL_PER_GROUP", "QUEUE_HISTORY_LIMIT",
+    "QUEUE_GROUP_BY", "QUEUE_PARALLEL_WINDOW_S", "QUEUE_HISTORY_LIMIT",
     "QUEUE_PARK_TTL", "QUEUE_CSV_LOG", "QUEUE_BACKEND_STATS_URL",
-    "QUEUE_STUCK_WARN_S", "QUEUE_MULTI_SLOTS_MAX_OCCUPIED",
+    "QUEUE_STUCK_WARN_S", "QUEUE_PARALLEL_WINDOW_GROUPS",
 )
 
 
@@ -28,7 +28,7 @@ class _FakeSched:
     """A snapshot with a single long-running row, for the stuck warning."""
 
     def snapshot(self):
-        return {"capacity": 2, "inflight": 1, "max_per_group": 1,
+        return {"capacity": 2, "inflight": 1, "parallel_allowed": True,
                 "order": ["alice"],
                 "users": [{"user": "alice", "succeeded": False,
                            "inflight": 1, "waiting": 0,
@@ -38,18 +38,28 @@ class _FakeSched:
                            "waiting_detail": []}]}
 
 
-def test_multi_slots_gate_setting(make_handler):
-    """QUEUE_MULTI_SLOTS_MAX_OCCUPIED: unset = gate off (None); a number
-    reaches the scheduler; 0 means never double; garbage keeps it off."""
-    assert make_handler().multi_max_occupied is None
-    assert make_handler(
-        QUEUE_MULTI_SLOTS_MAX_OCCUPIED="2").multi_max_occupied == 2
-    assert make_handler(
-        QUEUE_MULTI_SLOTS_MAX_OCCUPIED="0").multi_max_occupied == 0
-    assert make_handler(
-        QUEUE_MULTI_SLOTS_MAX_OCCUPIED="garbage").multi_max_occupied is None
-    h = make_handler(QUEUE_MULTI_SLOTS_MAX_OCCUPIED="2")
-    assert h._scheduler_for("model-a").multi_max_occupied == 2
+def test_parallel_window_settings(make_handler):
+    """QUEUE_PARALLEL_WINDOW_S / _GROUPS reach the scheduler; defaults are
+    480 s and 2 groups; garbage or negatives fall back; the removed
+    QUEUE_MAX_PARALLEL_PER_GROUP / QUEUE_MULTI_SLOTS_MAX_OCCUPIED knobs
+    are ignored entirely."""
+    h = make_handler()
+    assert h.parallel_window_s == 480.0
+    assert h.parallel_window_groups == 2
+    h = make_handler(QUEUE_PARALLEL_WINDOW_S="60",
+                     QUEUE_PARALLEL_WINDOW_GROUPS="5")
+    assert h.parallel_window_s == 60.0 and h.parallel_window_groups == 5
+    sched = h._scheduler_for("model-a")
+    assert sched.parallel_window_s == 60.0
+    assert sched.parallel_window_groups == 5
+    # bad values keep the defaults
+    h = make_handler(QUEUE_PARALLEL_WINDOW_S="garbage",
+                     QUEUE_PARALLEL_WINDOW_GROUPS="-1")
+    assert h.parallel_window_s == 480.0 and h.parallel_window_groups == 2
+    # the old knobs do nothing anymore
+    h = make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="0",
+                     QUEUE_MULTI_SLOTS_MAX_OCCUPIED="9")
+    assert h.parallel_window_s == 480.0 and h.parallel_window_groups == 2
 
 
 def test_scan_stuck_warns_once_per_step(make_handler, caplog):
@@ -199,21 +209,6 @@ def test_group_by_key(make_handler):
     j1 = _key(uid="vasya", token="jwt1", jwt=True)
     j2 = _key(uid="vasya", token="jwt2", jwt=True)
     assert h._group_of(j1, {}, "r4") != h._group_of(j2, {}, "r5")
-
-
-def test_max_per_group_setting(make_handler):
-    """QUEUE_MAX_PARALLEL_PER_GROUP reaches the scheduler (0 = no cap);
-    anything unparseable keeps the default of 1.  The removed boolean
-    QUEUE_ONE_PER_GROUP is ignored entirely."""
-    assert make_handler().max_per_group == 1
-    assert make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="2").max_per_group == 2
-    assert make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="0").max_per_group == 0
-    assert make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="garbage").max_per_group == 1
-    assert make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="-3").max_per_group == 1
-    assert make_handler(QUEUE_ONE_PER_GROUP="0").max_per_group == 1
-    assert make_handler(QUEUE_ONE_PER_GROUP="1").max_per_group == 1
-    h = make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="2")
-    assert h._scheduler_for("model-a").max_per_group == 2
 
 
 def test_group_by_session(make_handler):
