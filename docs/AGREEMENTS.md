@@ -75,7 +75,9 @@ single proxy process, so `--num_workers 1` is mandatory.
    waiting request. Second pass - only when no slot-less group is waiting:
    groups that already hold a request may take another, but only below
    the tier the activity window allows right now (rule 2). A parked
-   waiter (client dropped, rule 6) blocks neither pass - capacity is
+   waiter (client dropped, rule 6) blocks neither pass - not even its
+   own group's later requests: the parked place is kept for the retry,
+   while the group's live waiters are served meanwhile. Capacity is
    never idled for an absent client.
 6. **A client disconnect does not throw the request to the tail, and a
    retry never queues twice.** While a request waits for a slot the proxy
@@ -91,9 +93,10 @@ single proxy process, so `--num_workers 1` is mandatory.
      the retry continues from the same place;
    - if the position was parked (caller cancelled while waiting; held
      for `QUEUE_PARK_TTL` seconds, default 120, `0` disables), the retry
-     reattaches to it. Capacity is never idled for an absent client -
-     later live waiters are served meanwhile; after the TTL the park is
-     dropped;
+     reattaches to it. The parked place is kept in line, but it blocks
+     nothing: later live waiters - of the same group or of others - are
+     served meanwhile, so capacity is never idled for an absent client;
+     after the TTL the park is dropped;
    - *mid-request* disconnect: the slot is released immediately, and
      since an abort is not a success (rule 3) the group keeps its place
      in the global rotation - its retry is served in the old turn.

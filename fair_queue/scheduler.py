@@ -16,7 +16,10 @@ Rules (see AGREEMENTS.md):
     inside a user;
   * a free slot goes to a group that holds NO slot before any group that
     already holds one doubles up: doubling is allowed only while no
-    slot-less group has a waiting request (parked ones do not block);
+    slot-less group has a waiting request; a parked position (client
+    dropped, awaiting its retry) keeps its place in line but is stepped
+    over when a slot is granted - it never blocks the group's other
+    live requests (park_ttl);
   * users in the global queue are ordered by their last SUCCESS time
     (oldest success -> closest to the head); a success moves the user to the
     tail, an error leaves the position unchanged;
@@ -190,13 +193,10 @@ class FairScheduler:
 
     # ------------------------------------------------------------- dispatch
 
-    def _grantable_head(self, st: _UserState, now: float) -> bool:
-        """True when `st`'s head waiter is live and can be granted.
-
-        Drops head entries whose park expired or whose caller was
-        cancelled along the way; a head that is still parked holds its
-        place in line but cannot be granted.
-        """
+    def _purge_dead_head(self, st: _UserState, now: float) -> None:
+        """Drop head entries whose park expired or whose caller was
+        cancelled along the way. A still-parked head holds its place -
+        the purge stops there."""
         while st.waiters:
             w = st.waiters[0]
             parked = w.get("parked_at")
@@ -206,24 +206,42 @@ class FairScheduler:
                     st.waiters.popleft()   # parked too long - drop
                     self._pending -= 1
                     continue
-                return False   # holds its place but cannot be granted
+                return
             if w["fut"].cancelled():
                 st.waiters.popleft()
                 self._pending -= 1
                 continue
-            return True
-        return False
+            return
+
+    def _find_waiter(self, st: _UserState, now: float) -> Optional[int]:
+        """Index of the first LIVE waiter of `st`, or None.
+
+        A parked position holds its place in line for its retry, but it
+        must not idle the queue behind an absent client: the scan steps
+        over parked (and not-yet-removed cancelled) entries and the
+        group's first live waiter takes the slot.
+        """
+        self._purge_dead_head(st, now)
+        for i, w in enumerate(st.waiters):
+            if w.get("parked_at") is not None:
+                continue
+            if w["fut"].cancelled():
+                continue
+            return i
+        return None
 
     def _find_target(self, now: float, holders: bool
-                     ) -> Optional[Tuple[str, _UserState]]:
-        """Next user to grant in queue order, or None.
+                     ) -> Optional[Tuple[str, _UserState, int]]:
+        """Next (user, state, waiter index) to grant, in queue order.
 
         Two passes keep a group that already holds a slot from cutting
         ahead of a group that holds none: `holders=False` looks for
         slot-less groups first; `holders=True` runs only when no slot-less
         group is waiting - then a group may take another slot, but only
         below the tier the activity window allows right now (rule 2):
-        the cap comes from `_parallel_cap` (0 = no cap).
+        the cap comes from `_parallel_cap` (0 = no cap). Parked waiters
+        are skipped inside a group - they keep their place for the retry
+        but never block its live requests.
         """
         hold_cap: Optional[int] = None
         if holders:
@@ -231,14 +249,15 @@ class FairScheduler:
             hold_cap = cap if cap > 0 else None
         for user in self._order:
             st = self._users[user]
-            if not self._grantable_head(st, now):
+            idx = self._find_waiter(st, now)
+            if idx is None:
                 continue
             if holders:
                 if hold_cap is not None and st.inflight >= hold_cap:
                     continue
             elif st.inflight != 0:
                 continue
-            return (user, st)
+            return (user, st, idx)
         return None
 
     def _dispatch(self) -> None:
@@ -256,11 +275,12 @@ class FairScheduler:
                       or self._find_target(now, holders=True))
             if target is None:
                 return
-            user, st = target
+            user, st, idx = target
             st.inflight += 1
             self._inflight += 1
             self._pending -= 1
-            entry = st.waiters.popleft()
+            entry = st.waiters[idx]
+            del st.waiters[idx]     # may sit behind parked places
             # requests accepted into work while this one waited (it is not
             # among them: the counter is bumped after this read)
             entry["info"]["passed"] = self._granted - entry["granted_at"]

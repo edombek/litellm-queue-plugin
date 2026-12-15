@@ -504,6 +504,43 @@ async def test_crowded_window_holds_a_group_back_below_capacity():
     assert [e[1] for e in log if e[0] == "start"] == ["C", "U", "U", "U"]
 
 
+@pytest.mark.asyncio
+async def test_parked_head_does_not_block_the_groups_live_waiters():
+    """The production case: one user runs several agents, so their
+    requests share one queue group. When one agent's client drops while
+    waiting, its position parks (rule 6) - and must NOT idle the group:
+    the freed slot goes to the group's LIVE waiter while the parked
+    place stays put for the retry, and the reattached retry is served
+    from its place next."""
+    sched = FairScheduler(capacity=1, park_ttl=10)
+    log = []
+    holder = await _spawn(sched, log, "H", 0.25)          # holds the slot
+    ghost = await _spawn(sched, log, "U", 0.05, key="fg")   # U's first: waits
+    live = await _spawn(sched, log, "U", 0.05, key="fl")    # U's live second
+    await asyncio.sleep(STEP)
+    ghost.cancel()                                       # client drops -> park
+    with pytest.raises(asyncio.CancelledError):
+        await ghost
+    snap = sched.snapshot()
+    u = next(x for x in snap["users"] if x["user"] == "U")
+    assert u["waiting"] == 2                             # parked + live queued
+    assert u["waiting_detail"][0]["parked"] is True
+    await asyncio.gather(holder, live)
+    # the freed slot went to U's LIVE waiter; the ghost never ran
+    assert [e[1] for e in log if e[0] == "start"] == ["H", "U"]
+    snap = sched.snapshot()
+    u = next(x for x in snap["users"] if x["user"] == "U")
+    assert u["waiting"] == 1 and u["waiting_detail"][0]["parked"] is True
+    # the retry reattaches to the parked place and is served from it
+    retry = await _spawn(sched, log, "U", 0.05, key="fg")
+    await asyncio.sleep(STEP)
+    snap = sched.snapshot()
+    u = next(x for x in snap["users"] if x["user"] == "U")
+    assert u["inflight"] == 1 and u["waiting"] == 0      # reattached and running
+    await asyncio.gather(retry)
+    assert [e[1] for e in log if e[0] == "start"] == ["H", "U", "U"]
+
+
 # --------------------------------------------------- parked positions (reconnect)
 
 @pytest.mark.asyncio
