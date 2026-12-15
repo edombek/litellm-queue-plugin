@@ -225,9 +225,11 @@ def test_release_targets_the_model_queue_it_acquired(make_handler):
     asyncio.run(scenario())
 
 
-def _key(uid=None, alias=None, token=None, api_key=None, jwt=False):
+def _key(uid=None, alias=None, token=None, api_key=None, jwt=False,
+         email=None):
     return types.SimpleNamespace(
         user_id=uid, key_alias=alias, token=token, api_key=api_key,
+        user_email=email,
         metadata={"auth_method": "jwt"} if jwt else {},
     )
 
@@ -284,6 +286,35 @@ def test_history_records_finished_requests(make_handler):
     assert (e["passed"], e["stream"], e["usage"]) == (2, True, None)
     assert e["err"] == "timeout" and e["wait"] == 1.5
     assert e["seconds"] >= 0
+
+
+def test_email_is_display_only_csv_keeps_the_user_id(make_handler, tmp_path):
+    """The caller's email is a dashboard display field: the CSV keeps its
+    columns byte-identical and the user_id in the user column, and the
+    queue identity (grouping) is untouched by it."""
+    import csv
+    path = tmp_path / "q.csv"
+    h = make_handler(QUEUE_CSV_LOG=str(path))
+    k = _key(uid="99a29468-uuid", email="pirogov@ipfran.ru")
+    assert h._email_of(k) == "pirogov@ipfran.ru"
+    assert h._user_of(k) == "99a29468-uuid"      # grouping keeps the user_id
+    assert h._email_of(_key(uid="vasya")) is None  # no email -> None
+    assert h._email_of(None) is None
+    h._acquired["r1"] = ("99a29468-uuid", time.monotonic(), "model-a", {
+        "user": "99a29468-uuid", "email": "pirogov@ipfran.ru",
+        "key": "sk:pirogov", "session": "c1",
+    })
+    h._release({"metadata": {"fair_queue_rid": "r1"}}, None, ok=True)
+    # the dashboard history carries the email NEXT TO the user_id...
+    assert h.history[0]["email"] == "pirogov@ipfran.ru"
+    assert h.history[0]["user"] == "99a29468-uuid"
+    # ...while the CSV line is unchanged: same columns, user_id in "user"
+    with open(path, newline="") as fh:
+        rows = list(csv.reader(fh))
+    assert rows[0] == list(h._CSV_FIELDS)
+    assert "email" not in h._CSV_FIELDS
+    assert rows[1][rows[0].index("user")] == "99a29468-uuid"
+    assert "pirogov@ipfran.ru" not in path.read_text()
 
 
 def test_csv_log_disabled_by_default(make_handler, tmp_path):

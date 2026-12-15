@@ -268,6 +268,17 @@ class FairQueueHandler(CustomLogger):
         return None
 
     @staticmethod
+    def _email_of(user_api_key_dict: Any) -> Optional[str]:
+        """The caller's email when LiteLLM's user table has one (the proxy
+        fills user_email from it during stock auth).  Display only: the
+        dashboard's User column shows it instead of the raw user_id, while
+        the queue identity and the CSV log keep using user_id."""
+        if user_api_key_dict is None:
+            return None
+        email = getattr(user_api_key_dict, "user_email", None)
+        return str(email) if email else None
+
+    @staticmethod
     def _key_label(user_api_key_dict: Any) -> str:
         """Human-readable sign-in label for the dashboard (never a secret)."""
         meta = getattr(user_api_key_dict, "metadata", None) or {}
@@ -341,6 +352,7 @@ class FairQueueHandler(CustomLogger):
             "ts": time.time(),
             "model": model,
             "user": info.get("user") or group,
+            "email": info.get("email", ""),
             "key": info.get("key", ""),
             "session": info.get("session", ""),
             "wait": info.get("wait"),          # seconds waiting for a slot
@@ -764,6 +776,9 @@ class FairQueueHandler(CustomLogger):
         sched = self._scheduler_for(model)
         info = {
             "user": self._user_of(user_api_key_dict) or "",
+            # email for the dashboard's User column (display only - the CSV
+            # log keeps the user_id above); empty when LiteLLM has none
+            "email": self._email_of(user_api_key_dict) or "",
             "key": self._key_label(user_api_key_dict),
             "session": self._session_of(data, rid),
             "stream": bool(data.get("stream")),
@@ -809,7 +824,9 @@ class FairQueueHandler(CustomLogger):
             # dashboard history
             self._history_add({
                 "ts": time.time(), "model": model,
-                "user": info["user"] or group, "key": info["key"],
+                "user": info["user"] or group,
+                "email": info.get("email", ""),
+                "key": info["key"],
                 "session": info["session"],
                 "wait": round(time.monotonic() - t_enqueue, 1),
                 "seconds": None,

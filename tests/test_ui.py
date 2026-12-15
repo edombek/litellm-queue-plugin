@@ -433,6 +433,44 @@ async def test_dashboard_history_and_group_mode():
 
 
 @pytest.mark.asyncio
+async def test_user_column_prefers_email_over_the_user_id():
+    """The dashboard's User column shows the caller's email when the info
+    carries one (LiteLLM fills user_email from the user table), else the
+    raw user label - in the live rows AND in the history."""
+    sched = FairScheduler(capacity=2)
+    hold = asyncio.create_task(sched.acquire(
+        "99a29468-uuid", {"user": "99a29468-uuid",
+                          "email": "pirogov@ipfran.ru", "session": "c1"}))
+    plain = asyncio.create_task(sched.acquire("anon", {"session": "c2"}))
+    await asyncio.sleep(0.05)
+    hist = [{"ts": time.time() - 5, "model": "model-a",
+             "user": "99a29468-uuid", "email": "pirogov@ipfran.ru",
+             "key": "sk:pirogov", "session": "c1", "wait": 1.0,
+             "seconds": 2.0, "passed": None, "stream": False,
+             "usage": None, "spd_pre": None, "spd_dec": None,
+             "hit": None, "pcie": None, "ok": True, "err": None},
+            {"ts": time.time() - 4, "model": "model-a", "user": "anon",
+             "key": "sk:x", "session": "c2", "wait": 0.0, "seconds": 1.0,
+             "passed": None, "stream": False, "usage": None,
+             "spd_pre": None, "spd_dec": None, "hit": None, "pcie": None,
+             "ok": True, "err": None}]
+    app = create_app(lambda: {"model-a": sched}, history_provider=lambda: hist)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ui") as c:
+        data = (await c.get("/queue/stats")).json()
+    for t in (hold, plain):
+        t.cancel()
+    await asyncio.gather(hold, plain, return_exceptions=True)
+
+    running = {r["session"]: r["user"] for r in data["rows"]
+               if r["state"] == "running"}
+    assert running[_hash("c1")] == "pirogov@ipfran.ru"   # email wins
+    assert running[_hash("c2")] == "anon"                # fallback intact
+    assert [h["user"] for h in data["history"]] == [
+        "pirogov@ipfran.ru", "anon"]                     # history too
+
+
+@pytest.mark.asyncio
 async def test_free_slots_are_drawn_between_running_and_queue():
     """Idle slots show up as rows between the running rows and the waiting
     ones, so the free capacity is visible at a glance.  A waiting row next

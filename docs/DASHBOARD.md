@@ -51,7 +51,7 @@ value is blank is not drawn at all.
 |---|---|
 | `#` | predicted start position inside that model's queue - two models can each show a `#1`; running and free rows have none, a parked row keeps the number of the place it holds |
 | `Model` | which queue (model) the request belongs to |
-| `User` / `Key` / `Session` | who sent it; the header cell of the column matching `QUEUE_GROUP_BY` is shaded differently - rows are not tinted; session ids are shown as a SHA-256 hash |
+| `User` / `Key` / `Session` | who sent it; the `User` column shows the caller's email when LiteLLM's user table has one, the raw user id otherwise (display only - the CSV log keeps the id); the header cell of the column matching `QUEUE_GROUP_BY` is shaded differently - rows are not tinted; session ids are shown as a SHA-256 hash |
 | `State` | `running` (holds a slot) / `free` (an idle slot of that model, drawn so the free capacity is visible at a glance) / `waiting` / `parked` (the client dropped, the numbered place is held for an identical retry until `QUEUE_PARK_TTL` expires) |
 | `Time` | running: how long it has been in work; waiting: how long it has been in the queue (`m:ss`); free rows have none |
 
@@ -138,6 +138,10 @@ Columns: `time` (UTC, `...Z`) and `ts` (epoch seconds), then `model`, `group`,
 `user`, `key`, `session`, `stream`, `wait_s`, `work_s`, `passed`,
 `prompt_tokens`, `completion_tokens`, `cached_tokens`, `prefill_tok_s`,
 `decode_tok_s`, `vram_hit`, `pcie_share`, `ok`, `error`.
+
+The `user` column keeps the queue identity (the user id), not the email the
+dashboard shows - the email is a display-only field, the file's columns and
+values are unchanged by it.
 
 The file is machine-readable on purpose:
 

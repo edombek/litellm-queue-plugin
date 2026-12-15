@@ -9,10 +9,11 @@ Routes:
   GET /queue/stats  JSON snapshot
   GET /queue/events SSE stream, one snapshot per second
 
-No authentication by design: view-only statistics (model, user, key label,
-hashed session id, state, elapsed time). Session ids are shown as a short
-SHA-256 hash - enough to recognize a session, impossible to read the client's
-original id. Never exposes prompts or tokens.
+No authentication by design: view-only statistics (model, user - the caller's
+email when LiteLLM knows it, else the user id - key label, hashed session id,
+state, elapsed time). Session ids are shown as a short SHA-256 hash - enough
+to recognize a session, impossible to read the client's original id. Never
+exposes prompts or tokens.
 """
 
 from __future__ import annotations
@@ -101,7 +102,7 @@ _PAGE = """<!doctype html>
 <div id="stuck"></div>
 <table id="live">
   <thead><tr><th data-col=pos class=ha title="predicted start position inside that model's queue (each queued model numbers its own line); a parked row keeps its place, so its number applies once the retry reattaches">#</th>
-             <th data-col=model class=hb>Model</th><th data-col=user id="th-user" class="ha" title="queue identity (its header cell is marked)">User</th>
+             <th data-col=model class=hb>Model</th><th data-col=user id="th-user" class="ha" title="who sent the request: the caller's email when known, else the queue identity (its header cell is marked)">User</th>
              <th data-col=key id="th-key" class=hb>Key</th><th data-col=session id="th-session" class=ha title="session id, shown as a SHA-256 hash">Session</th>
              <th data-col=state class=hb>State</th><th data-col=time class=ha title="running: time in work; waiting: time in queue">Time</th></tr></thead>
   <tbody id="rows"></tbody>
@@ -448,8 +449,9 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
     user).
 
     The scheduler is keyed by the queue identity (user/key/session per
-    QUEUE_GROUP_BY); the row shows the human-readable user label from
-    info when present, never a raw session id.
+    QUEUE_GROUP_BY); the row shows the caller's email when the info carries
+    one, else the human-readable user label - never a raw session id.  The
+    email is display only: the queue and the CSV log keep the user id.
     """
     snap = scheduler.snapshot()
     rows = []
@@ -459,7 +461,7 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
             rows.append({
                 "pos": None,
                 "model": model,
-                "user": info.get("user") or u["user"],
+                "user": info.get("email") or info.get("user") or u["user"],
                 "key": info.get("key", ""),
                 "session": _hash_session(info.get("session", "")),
                 "state": "running",
@@ -487,7 +489,7 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
         rows.append({
             "pos": pos,
             "model": model,
-            "user": info.get("user") or user,
+            "user": info.get("email") or info.get("user") or user,
             "key": info.get("key", ""),
             "session": _hash_session(info.get("session", "")),
             "state": "parked" if w.get("parked") else "waiting",
@@ -503,7 +505,7 @@ def _rows(model: str, scheduler: Any) -> list[dict]:
             rows.append({
                 "pos": None,
                 "model": model,
-                "user": info.get("user") or u["user"],
+                "user": info.get("email") or info.get("user") or u["user"],
                 "key": info.get("key", ""),
                 "session": _hash_session(info.get("session", "")),
                 "state": "parked" if w.get("parked") else "waiting",
@@ -557,7 +559,8 @@ def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                 history.append({
                     "ts": h.get("ts"),
                     "model": h.get("model", ""),
-                    "user": h.get("user", ""),
+                    # the email is display only: the CSV log keeps "user"
+                    "user": h.get("email") or h.get("user", ""),
                     "key": h.get("key", ""),
                     "session": _hash_session(h.get("session", "")),
                     "wait": h.get("wait"),

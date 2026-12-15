@@ -33,26 +33,37 @@ async def main():
     a = FairScheduler(capacity=4, park_ttl=120)
     b = FairScheduler(capacity=2, park_ttl=120)
     held = []
-    for info in ({"user": "alice", "session": "chat-a1"},
-                 {"user": "bob", "session": "chat-a3"},
-                 {"user": "carol", "session": "chat-a5"}):
+    # the User column shows the caller's email when LiteLLM knows one, so
+    # the synthetic rows carry it (.invalid: a reserved, never-routable TLD)
+    for info in ({"user": "alice", "email": "alice@example.invalid",
+                  "session": "chat-a1"},
+                 {"user": "bob", "email": "bob@example.invalid",
+                  "session": "chat-a3"},
+                 {"user": "carol", "email": "carol@example.invalid",
+                  "session": "chat-a5"}):
         held.append(asyncio.create_task(
             a.acquire(info["user"], dict(info))))
         await asyncio.sleep(0.05)
     # three groups requested within the window: it is crowded, so alice's
     # second chat waits while a slot sits idle (parallel off)
     held.append(asyncio.create_task(
-        a.acquire("alice", {"user": "alice", "session": "chat-a2"})))
+        a.acquire("alice", {"user": "alice",
+                            "email": "alice@example.invalid",
+                            "session": "chat-a2"})))
     await asyncio.sleep(0.05)
 
-    for info in ({"user": "frank", "session": "chat-b1"},
-                 {"user": "gina", "session": "chat-b2"}):
+    for info in ({"user": "frank", "email": "frank@example.invalid",
+                  "session": "chat-b1"},
+                 {"user": "gina", "email": "gina@example.invalid",
+                  "session": "chat-b2"}):
         held.append(asyncio.create_task(
             b.acquire(info["user"], dict(info))))
         await asyncio.sleep(0.05)
     # erin drops while B is full: the place stays parked for an identical retry
     ghost = asyncio.create_task(
-        b.acquire("erin", {"user": "erin", "session": "chat-b4"},
+        b.acquire("erin", {"user": "erin",
+                           "email": "erin@example.invalid",
+                           "session": "chat-b4"},
                   key="fp-erin"))
     await asyncio.sleep(0.05)
     ghost.cancel()
@@ -61,7 +72,9 @@ async def main():
     except asyncio.CancelledError:
         pass
     held.append(asyncio.create_task(
-        b.acquire("hana", {"user": "hana", "session": "chat-b3"})))
+        b.acquire("hana", {"user": "hana",
+                           "email": "hana@example.invalid",
+                           "session": "chat-b3"})))
     await asyncio.sleep(0.05)
 
     now = time.time()
@@ -69,6 +82,7 @@ async def main():
     def row(mins_ago, model, user, key, session, wait, work, passed,
             stream, p, c, cached, pre, dec, ok=True, err=None):
         return {"ts": now - mins_ago * 60, "model": model, "user": user,
+                "email": user + "@example.invalid",
                 "key": key, "session": session, "wait": wait,
                 "seconds": work, "passed": passed, "stream": stream,
                 "usage": {"p": p, "c": c, "cached": cached},
