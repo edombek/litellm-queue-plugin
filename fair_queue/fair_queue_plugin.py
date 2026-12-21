@@ -429,7 +429,9 @@ class FairQueueHandler(CustomLogger):
             group, _, model, info = entry
             sched = self.schedulers.get(model)
             if sched is not None:
-                sched.release(group, ok=ok)
+                # info identifies WHICH of the group's running requests
+                # finished - release must not drop another one's row
+                sched.release(group, ok=ok, info=info)
             self._record(entry, ok, usage=usage, error=error, timings=timings)
             return
         # fallback (rid lost): release on whichever queue holds this group
@@ -446,14 +448,14 @@ class FairQueueHandler(CustomLogger):
         deadline = time.monotonic() - _REGISTRY_TTL
         for rid in [r for r, (_, ts, _, _) in self._acquired.items() if ts < deadline]:
             entry = self._acquired.pop(rid)
-            group, _, model, _ = entry
+            group, _, model, info = entry
             logger.warning(
                 "fair_queue: releasing stale slot for group=%s model=%s rid=%s",
                 group, model, rid[:8],
             )
             sched = self.schedulers.get(model)
             if sched is not None:
-                sched.release(group, ok=False)
+                sched.release(group, ok=False, info=info)
             self._record(entry, ok=False, error="stale (no post-hook)")
 
     def _ensure_ui(self) -> None:

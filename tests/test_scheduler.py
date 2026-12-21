@@ -217,6 +217,36 @@ async def test_newcomer_before_served_fifo_among_themselves():
 
 
 @pytest.mark.asyncio
+async def test_release_removes_the_request_that_actually_finished():
+    """One group holding two slots, and the SHORT request finishes before
+    the long one: its own row must be the one removed.  release() matches
+    the info dict the caller handed to acquire (by identity); dropping the
+    oldest entry instead would leave the finished request's row lingering
+    as `running` (its answer was already delivered) while the still
+    working one's row vanishes from the dashboard."""
+    sched = FairScheduler(capacity=2, parallel_window_s=0)  # no cap: 2 slots
+    long_info = {"session": "s-long"}
+    short_info = {"session": "s-short"}
+    t1 = asyncio.create_task(sched.acquire("A", info=long_info))
+    await asyncio.sleep(STEP)
+    t2 = asyncio.create_task(sched.acquire("A", info=short_info))
+    await asyncio.sleep(STEP)
+    assert [r["info"]["session"]
+            for r in sched.snapshot()["users"][0]["running"]] == \
+        ["s-long", "s-short"]
+    # the SHORT request finishes first - its own row goes, the long one stays
+    assert sched.release("A", ok=True, info=short_info) is True
+    snap = sched.snapshot()
+    assert [r["info"]["session"] for r in snap["users"][0]["running"]] == \
+        ["s-long"]
+    assert snap["inflight"] == 1
+    # ...and the long one later, by its own info
+    assert sched.release("A", ok=True, info=long_info) is True
+    assert sched.snapshot()["inflight"] == 0
+    await asyncio.gather(t1, t2)
+
+
+@pytest.mark.asyncio
 async def test_double_release_is_noop():
     sched = FairScheduler(capacity=2)
     assert sched.release("ghost", ok=True) is False

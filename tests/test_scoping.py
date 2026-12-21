@@ -225,6 +225,37 @@ def test_release_targets_the_model_queue_it_acquired(make_handler):
     asyncio.run(scenario())
 
 
+def test_release_by_rid_removes_the_finished_requests_own_row(make_handler):
+    """Two parallel requests of one group (quiet window, no cap): the
+    post-hook of the one that FINISHED must release its own row - not the
+    oldest.  A short reply must not make a long one's row vanish, nor
+    leave its own behind as a phantom `running` row."""
+
+    async def scenario():
+        h = make_handler(QUEUE_CAPACITY="2", QUEUE_PARALLEL_WINDOW_S="0")
+        sched = h._scheduler_for("model-a")
+        long_info = {"user": "u", "session": "s-long", "rid": "aaaa1111"}
+        short_info = {"user": "u", "session": "s-short", "rid": "bbbb2222"}
+        await sched.acquire("u", info=long_info)
+        await sched.acquire("u", info=short_info)
+        # the plugin's registry, as async_pre_call_hook fills it
+        h._acquired["aaaa1111"] = ("u", time.monotonic(), "model-a", long_info)
+        h._acquired["bbbb2222"] = ("u", time.monotonic(), "model-a", short_info)
+        # the SHORT request finishes first:
+        h._release({"metadata": {"fair_queue_rid": "bbbb2222"}}, None, ok=True)
+        snap = sched.snapshot()
+        assert [r["info"]["session"] for r in snap["users"][0]["running"]] == \
+            ["s-long"]
+        assert snap["inflight"] == 1
+        # ...and the long one later, by its own rid
+        h._release({"metadata": {"fair_queue_rid": "aaaa1111"}}, None, ok=True)
+        assert sched.snapshot()["inflight"] == 0
+        # both finished requests are in the history, correctly attributed
+        assert sorted(e["user"] for e in h.history) == ["u", "u"]
+
+    asyncio.run(scenario())
+
+
 def _key(uid=None, alias=None, token=None, api_key=None, jwt=False,
          email=None):
     return types.SimpleNamespace(

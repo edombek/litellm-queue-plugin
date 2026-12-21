@@ -381,7 +381,7 @@ class FairScheduler:
             if granted:
                 # the slot was granted between cancellation and pickup -
                 # release it neutrally, do not count as a success
-                self.release(user, ok=False)
+                self.release(user, ok=False, info=entry["info"])
             if not isinstance(exc, asyncio.CancelledError):
                 raise QueueWaitTimeoutError(
                     f"waited longer than {self.wait_timeout}s"
@@ -401,19 +401,33 @@ class FairScheduler:
         """
         self._dispatch()
 
-    def release(self, user: str, ok: bool) -> bool:
+    def release(self, user: str, ok: bool,
+                info: Optional[dict] = None) -> bool:
         """Release one of the user's slots when one of their requests
         finishes.
 
         ok=True  - success: last_success updated, user moves to the tail.
         ok=False - error/abort: position unchanged.
+        `info` says WHICH request finished: the very dict the caller handed
+        to acquire(), matched by identity against the running entries.
+        Without it the oldest entry is dropped - which is only correct
+        while a group holds a single request: with two slots held, a short
+        request finishing before a long one would remove the long one's
+        row (still working) and leave the finished one's row lingering as
+        a phantom `running` row on the dashboard.
         A repeated release without an active request is a no-op (returns False).
         """
         st = self._users.get(user)
         if st is None or not st.inflight:
             return False
         st.inflight -= 1
-        st.running.pop(0)   # oldest start first: display order only
+        idx = 0
+        if info is not None:
+            for i, r in enumerate(st.running):
+                if r["info"] is info:
+                    idx = i
+                    break
+        st.running.pop(idx)
         self._inflight -= 1
         if ok:
             st.ever_succeeded = True
