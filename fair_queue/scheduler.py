@@ -2,18 +2,15 @@
 
 Rules (see AGREEMENTS.md):
   * `capacity` slots in total;
-  * parallelism follows the activity window and an EXPLICIT tier table:
-    every arriving request marks its group inside a sliding window
-    (`parallel_window_s`, default 480 s - `QUEUE_PARALLEL_WINDOW_S`).
-    `parallel_tiers` maps the number of distinct groups active within
-    the window to the slots one group may hold - default
-    `{1: all, 2: 2, 3+: 1}` (`QUEUE_PARALLEL_TIERS="1:0,2:2,3:1"`,
-    0 = all slots); more active groups than the table lists use its
-    last entry, fewer use its first. The table is config, never derived
-    from the slot count. Window 0 switches the window and the tier
-    check off - parallelism is then never capped. Either way a group's
-    own requests still start in arrival order -> strict FIFO order
-    inside a user;
+  * parallelism follows the activity window: every arriving request
+    marks its group inside a sliding window (`parallel_window_s`,
+    default 480 s - `QUEUE_PARALLEL_WINDOW_S`), and the slots one
+    group may hold are `floor(capacity / active groups)` - the model
+    splits its slots evenly between the groups active inside the
+    window (at least one slot each). Window 0 switches the window
+    and the cap off - parallelism is then never capped. Either way
+    a group's own requests still start in arrival order -> strict
+    FIFO order inside a user;
   * a free slot goes to a group that holds NO slot before any group that
     already holds one doubles up: doubling is allowed only while no
     slot-less group has a waiting request; a parked position (client
@@ -59,12 +56,6 @@ class _UserState:
 
 
 class FairScheduler:
-    # groups-active -> slots one group may hold. 0 = all slots (no cap).
-    # The table is explicit config (QUEUE_PARALLEL_TIERS), never derived
-    # from the slot count: more active groups than the table lists use its
-    # last entry, fewer use its first.
-    DEFAULT_TIERS = {1: 0, 2: 2, 3: 1}
-
     def __init__(
         self,
         capacity: int = 2,
@@ -72,19 +63,11 @@ class FairScheduler:
         wait_timeout: Optional[float] = None,
         park_ttl: Optional[float] = None,
         parallel_window_s: float = 480.0,
-        parallel_tiers: Optional[Dict[int, int]] = None,
     ) -> None:
         if capacity < 1:
             raise ValueError("capacity must be >= 1")
         if parallel_window_s < 0:
             raise ValueError("parallel_window_s must be >= 0")
-        tiers = (dict(self.DEFAULT_TIERS) if parallel_tiers is None
-                 else dict(parallel_tiers))
-        for groups, cap in tiers.items():
-            if groups < 1 or cap < 0:
-                raise ValueError(
-                    "parallel_tiers: groups >= 1 and cap >= 0 required, "
-                    f"got {groups}:{cap}")
         self.capacity = capacity
         self.max_pending = max_pending
         self.wait_timeout = wait_timeout
@@ -93,12 +76,11 @@ class FairScheduler:
         # None = never park (positions are dropped on cancel).
         self.park_ttl = park_ttl
         # rule 2: the activity window. Every arrival refreshes its group's
-        # place inside it; the number of distinct groups within
-        # `parallel_window_s` seconds selects the tier - the slots one
-        # group may hold right now (`parallel_tiers`). 0 seconds switches
-        # the window and the tier check off - parallelism is never capped.
+        # place inside it; the slots one group may hold right now are
+        # floor(capacity / distinct groups within `parallel_window_s`
+        # seconds), at least one. 0 seconds switches the window and the
+        # cap off - parallelism is never capped.
         self.parallel_window_s = float(parallel_window_s)
-        self.parallel_tiers = tiers
         # group -> time.monotonic() of its latest request within the window
         self._last_seen: Dict[str, float] = {}
 
@@ -176,20 +158,18 @@ class FairScheduler:
         return len(self._last_seen)
 
     def _parallel_cap(self, now: float) -> int:
-        """Slots one group may hold right now, per the tier table and the
-        activity window: the entry for the number of distinct groups that
-        requested within it - more groups than the table lists use its
-        last entry, fewer use its first. 0 = no cap. Window 0 switches
-        the check off - parallelism is then never capped."""
-        if self.parallel_window_s <= 0 or not self.parallel_tiers:
+        """Slots one group may hold right now: the model's slots split
+        evenly between the distinct groups active inside the activity
+        window - floor(capacity / active groups), at least one. A quiet
+        window (no group has requested inside it) means a group alone
+        takes all the slots. 0 = no cap: the window is off - parallelism
+        is then never capped."""
+        if self.parallel_window_s <= 0:
             return 0
         active = self._active_groups(now)
-        keys = sorted(self.parallel_tiers)
-        cap = self.parallel_tiers[keys[0]]     # fewer groups than listed
-        for groups in keys:
-            if active >= groups:
-                cap = self.parallel_tiers[groups]
-        return cap
+        if active <= 0:
+            return self.capacity
+        return max(1, self.capacity // active)
 
     # ------------------------------------------------------------- dispatch
 
@@ -238,7 +218,7 @@ class FairScheduler:
         ahead of a group that holds none: `holders=False` looks for
         slot-less groups first; `holders=True` runs only when no slot-less
         group is waiting - then a group may take another slot, but only
-        below the tier the activity window allows right now (rule 2):
+        below the cap the activity window allows right now (rule 2):
         the cap comes from `_parallel_cap` (0 = no cap). Parked waiters
         are skipped inside a group - they keep their place for the retry
         but never block its live requests.
@@ -468,8 +448,6 @@ class FairScheduler:
             "pending": self._pending,
             "capacity": self.capacity,
             "parallel_window_s": self.parallel_window_s,
-            "parallel_tiers": {str(g): c
-                               for g, c in sorted(self.parallel_tiers.items())},
             "parallel_cap": self._parallel_cap(now),
             "active_groups": self._active_groups(now),
             "order": [u["user"] for u in users],

@@ -25,13 +25,11 @@ Other configuration (env of the litellm container):
   QUEUE_CAPACITY        default slots per queued model (default 2)
   QUEUE_GROUP_BY        what a queue groups requests by:
                         "user" (default), "key" or "session"
-  QUEUE_PARALLEL_WINDOW_S         activity window in seconds (default 480)
-  QUEUE_PARALLEL_TIERS            groups-active -> slots one group may
-                                  hold (default "1:0,2:2,3:1": one group
-                                  -> all slots, two -> 2 each, three or
-                                  more -> 1 each; 0 = all slots; entries
-                                  above the table use its last entry).
-                                  Window 0 switches the check off
+  QUEUE_PARALLEL_WINDOW_S         activity window in seconds (default 480).
+                                  Slots one group may hold are
+                                  floor(model slots / groups active inside
+                                  the window), at least one. Window 0
+                                  switches the check off
   QUEUE_MAX_PENDING     max queued waiters per model (default 64)
   QUEUE_HISTORY_LIMIT   dashboard history size (default 100)
   QUEUE_WAIT_TIMEOUT    max wait for a slot, seconds (default 900)
@@ -120,30 +118,6 @@ def _env_capacities() -> dict[str, int]:
     return out
 
 
-def _env_tiers() -> dict[int, int]:
-    """Parse QUEUE_PARALLEL_TIERS "1:0,2:2,3:1" into {1: 0, 2: 2, 3: 1}.
-
-    Groups-active -> slots one group may hold (0 = all slots). Unset or
-    empty -> {} (the scheduler's default table applies). Bad entries are
-    skipped with a warning.
-    """
-    out: dict[int, int] = {}
-    raw = os.getenv("QUEUE_PARALLEL_TIERS", "").strip()
-    if not raw:
-        return out
-    for part in raw.split(","):
-        groups, sep, cap = part.partition(":")
-        try:
-            g, c = int(groups.strip()), int(cap.strip())
-            if not sep or g < 1 or c < 0:
-                raise ValueError
-        except ValueError:
-            logger.warning("fair_queue: bad QUEUE_PARALLEL_TIERS entry %r", part)
-            continue
-        out[g] = c
-    return out
-
-
 class FairQueueHandler(CustomLogger):
     def __init__(self) -> None:
         super().__init__()
@@ -163,14 +137,12 @@ class FairQueueHandler(CustomLogger):
             )
             group_by = "user"
         self.group_by = group_by
-        # rule 2: parallelism follows the activity window and an explicit
-        # tier table. Every arriving request marks its group inside a
-        # sliding window (QUEUE_PARALLEL_WINDOW_S seconds, default 480 =
-        # 8 min); the number of distinct groups inside the window selects
-        # the tier - the slots one group may hold
-        # (QUEUE_PARALLEL_TIERS, default "1:0,2:2,3:1": one group may take
-        # all slots, two groups up to 2 each, three or more one each;
-        # 0 = all slots). Window 0 switches the check off entirely.
+        # rule 2: parallelism follows the activity window. Every arriving
+        # request marks its group inside a sliding window
+        # (QUEUE_PARALLEL_WINDOW_S seconds, default 480 = 8 min); the
+        # slots one group may hold are floor(model slots / distinct
+        # groups inside the window), at least one. Window 0 switches
+        # the check off entirely.
         _win_raw = os.getenv("QUEUE_PARALLEL_WINDOW_S", "480")
         try:
             win_s = float(_win_raw)
@@ -181,7 +153,6 @@ class FairQueueHandler(CustomLogger):
                 "fair_queue: bad QUEUE_PARALLEL_WINDOW_S=%r, using 480", _win_raw)
             win_s = 480.0
         self.parallel_window_s = win_s
-        self.parallel_tiers = _env_tiers()
         # a slot held this long without completing gets a warning log and a
         # dashboard flag: such a request is usually stuck outside the backend
         # (see the 2026-12-09 incident), and silence made it hard to see
@@ -237,7 +208,6 @@ class FairQueueHandler(CustomLogger):
                 wait_timeout=self.wait_timeout,
                 park_ttl=self.park_ttl,
                 parallel_window_s=self.parallel_window_s,
-                parallel_tiers=self.parallel_tiers or None,
             )
             self.schedulers[model] = sched
         return sched
@@ -481,10 +451,6 @@ class FairQueueHandler(CustomLogger):
                            history_provider=self._history_snapshot,
                            limits={"group_by": self.group_by,
                                    "parallel_window_s": self.parallel_window_s,
-                                   "parallel_tiers": {
-                                       str(g): c for g, c in sorted(
-                                           (self.parallel_tiers
-                                            or FairScheduler.DEFAULT_TIERS).items())},
                                    "max_pending": self.max_pending,
                                    "wait_timeout": self.wait_timeout,
                                    "park_ttl": self.park_ttl},

@@ -20,7 +20,7 @@ _QUEUE_ENV_KEYS = (
     "QUEUE_MODELS", "QUEUE_SKIP_MODELS", "QUEUE_MODEL_CAPACITY",
     "QUEUE_GROUP_BY", "QUEUE_PARALLEL_WINDOW_S", "QUEUE_HISTORY_LIMIT",
     "QUEUE_PARK_TTL", "QUEUE_CSV_LOG", "QUEUE_BACKEND_STATS_URL",
-    "QUEUE_STUCK_WARN_S", "QUEUE_PARALLEL_TIERS",
+    "QUEUE_STUCK_WARN_S",
 )
 
 
@@ -38,40 +38,31 @@ class _FakeSched:
                            "waiting_detail": []}]}
 
 
-def test_parallel_tiers_settings(make_handler):
-    """QUEUE_PARALLEL_WINDOW_S / QUEUE_PARALLEL_TIERS reach the scheduler;
-    the default table is 1:0, 2:2, 3:1; a parsed table replaces it;
-    garbage entries are skipped; the removed
+def test_parallel_window_settings(make_handler):
+    """QUEUE_PARALLEL_WINDOW_S reaches the scheduler (fractional values
+    allowed); a bad value keeps the default, and the removed knobs -
     QUEUE_MAX_PARALLEL_PER_GROUP / QUEUE_MULTI_SLOTS_MAX_OCCUPIED /
-    QUEUE_PARALLEL_WINDOW_GROUPS / QUEUE_PARALLEL_MAX_PER_GROUP knobs are
-    ignored entirely."""
-    from fair_queue.scheduler import FairScheduler
-
+    QUEUE_PARALLEL_WINDOW_GROUPS / QUEUE_PARALLEL_MAX_PER_GROUP /
+    QUEUE_PARALLEL_TIERS - do nothing anymore."""
     h = make_handler()
     assert h.parallel_window_s == 480.0
-    assert h.parallel_tiers == {}                  # the default lives below
     sched = h._scheduler_for("model-a")
-    assert sched.parallel_tiers == FairScheduler.DEFAULT_TIERS
-    assert sched.parallel_tiers == {1: 0, 2: 2, 3: 1}
+    assert sched.parallel_window_s == 480.0
 
-    h = make_handler(QUEUE_PARALLEL_WINDOW_S="60",
-                     QUEUE_PARALLEL_TIERS="1:0,2:3,5:1")
+    h = make_handler(QUEUE_PARALLEL_WINDOW_S="60")
     assert h.parallel_window_s == 60.0
-    assert h.parallel_tiers == {1: 0, 2: 3, 5: 1}
-    sched = h._scheduler_for("model-a")
-    assert sched.parallel_tiers == {1: 0, 2: 3, 5: 1}
+    assert h._scheduler_for("model-a").parallel_window_s == 60.0
 
-    # bad values keep the defaults; bad entries are skipped
-    h = make_handler(QUEUE_PARALLEL_WINDOW_S="garbage",
-                     QUEUE_PARALLEL_TIERS="x:1,2:-1,3")
+    # a bad value keeps the default
+    h = make_handler(QUEUE_PARALLEL_WINDOW_S="garbage")
     assert h.parallel_window_s == 480.0
-    assert h.parallel_tiers == {}
     # the old knobs do nothing anymore
     h = make_handler(QUEUE_MAX_PARALLEL_PER_GROUP="0",
                      QUEUE_MULTI_SLOTS_MAX_OCCUPIED="9",
                      QUEUE_PARALLEL_WINDOW_GROUPS="7",
-                     QUEUE_PARALLEL_MAX_PER_GROUP="9")
-    assert h.parallel_window_s == 480.0 and h.parallel_tiers == {}
+                     QUEUE_PARALLEL_MAX_PER_GROUP="9",
+                     QUEUE_PARALLEL_TIERS="1:0,2:3,5:1")
+    assert h.parallel_window_s == 480.0
 
 
 @pytest.mark.asyncio
@@ -81,19 +72,19 @@ async def test_redispatch_heartbeat_refills_the_queue(make_handler):
     one beat - no arrival or release required."""
     from fair_queue.scheduler import FairScheduler
 
-    h = make_handler(QUEUE_PARALLEL_WINDOW_S="0.15",
-                     QUEUE_PARALLEL_TIERS="1:2,2:1", QUEUE_CAPACITY="4")
+    h = make_handler(QUEUE_PARALLEL_WINDOW_S="0.15", QUEUE_CAPACITY="2")
     sched = h._scheduler_for("model-a")
     assert isinstance(sched, FairScheduler)
     holder = asyncio.ensure_future(sched.acquire("U"))
     await asyncio.sleep(0.02)
     other = asyncio.ensure_future(sched.acquire("V"))
-    await other                                     # V takes and frees a slot
+    await other                                     # V takes a slot...
+    sched.release("V", ok=True)                     # ...and frees it
     blocked = asyncio.ensure_future(sched.acquire("U"))
     await asyncio.sleep(0.02)
     assert sched.snapshot()["pending"] == 1         # U's second waits (cap 1)
     await asyncio.sleep(0.2)                        # window expires
-    assert sched.snapshot()["parallel_cap"] == 2    # quiet again: cap 2
+    assert sched.snapshot()["parallel_cap"] == 2    # quiet again: floor(2/1)
     h._ensure_redispatch(every=0.02)
     await asyncio.sleep(0.08)                       # a beat or two
     snap = sched.snapshot()

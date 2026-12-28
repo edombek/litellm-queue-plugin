@@ -52,8 +52,9 @@ async def test_example1_newcomers_fifo():
 async def test_example2_one_user_never_holds_both_slots():
     """Example 2: a B*4 burst never takes both slots; newcomer C overtakes B2.
 
-    The tier table caps every group at one request, whatever the crowd."""
-    sched = FairScheduler(capacity=2, parallel_tiers={1: 1})
+    Once two groups are active in the window floor(2/2) caps every group
+    at one request, whatever the crowd."""
+    sched = FairScheduler(capacity=2)
     log = []
     t = [await _spawn(sched, log, "A", 0.05)]
     for _ in range(4):
@@ -145,12 +146,13 @@ async def test_error_position_stable_when_all_served():
 @pytest.mark.asyncio
 async def test_example5_same_user_serialized():
     """Example 5: two requests of the same user are strictly sequential
-    while the tier table caps every group at one request."""
-    sched = FairScheduler(capacity=2, parallel_tiers={1: 1})
+    while two groups are active in the window (floor(2/2) = one request
+    per group)."""
+    sched = FairScheduler(capacity=2)
     log = []
     t1 = await _spawn(sched, log, "A", 0.05)
-    t2 = await _spawn(sched, log, "A", 0.05)
-    t3 = await _spawn(sched, log, "B", 0.05)
+    t3 = await _spawn(sched, log, "B", 0.05)   # second group: cap 1
+    t2 = await _spawn(sched, log, "A", 0.05)   # A's second waits behind B
     await asyncio.gather(t1, t2, t3)
     starts = [e[1] for e in log if e[0] == "start"]
     assert starts == ["A", "B", "A"]
@@ -330,8 +332,8 @@ async def test_window_off_newcomer_still_takes_the_next_slot():
 
 @pytest.mark.asyncio
 async def test_solo_group_takes_all_slots_by_default():
-    """Default table (1 group -> all slots): a lone group's pile-up fills
-    the whole queue; its own requests still start in arrival order."""
+    """One group active: floor(4/1) = all slots - a lone group's pile-up
+    fills the whole queue; its own requests still start in arrival order."""
     sched = FairScheduler(capacity=4)
     log = []
     t = [await _spawn(sched, log, "U", 0.3),
@@ -343,16 +345,16 @@ async def test_solo_group_takes_all_slots_by_default():
     snap = sched.snapshot()
     u = next(x for x in snap["users"] if x["user"] == "U")
     assert u["inflight"] == 4 and u["waiting"] == 1
-    assert snap["parallel_cap"] == 0             # 1 group: all slots
+    assert snap["parallel_cap"] == 4             # 1 group: all slots
     await asyncio.gather(*t)
     assert [e[1] for e in log if e[0] == "start"] == ["U"] * 5
 
 
 @pytest.mark.asyncio
 async def test_two_groups_get_two_slots_each_by_default():
-    """Default table (2 groups -> 2 each): with capacity 4 both groups
-    fill the queue two by two; each group's third request waits while
-    the other's runs."""
+    """Two groups active: floor(4/2) = 2 each. With capacity 4 both
+    groups fill the queue two by two; each group's third request waits
+    while the other's runs."""
     sched = FairScheduler(capacity=4)
     log = []
     t = [await _spawn(sched, log, "U", 0.3),     # U takes a slot (solo: all)
@@ -373,31 +375,32 @@ async def test_two_groups_get_two_slots_each_by_default():
 
 
 @pytest.mark.asyncio
-async def test_tiers_table_is_explicit_not_derived():
-    """An explicit table wins over any guess from the slot count: here
-    two groups get THREE slots each on an 8-slot queue."""
-    sched = FairScheduler(capacity=8, parallel_tiers={1: 0, 2: 3})
+async def test_cap_is_floor_of_capacity_over_active_groups():
+    """The cap is derived from the slot count: two groups on an 8-slot
+    queue get floor(8/2) = 4 slots each, a fifth request waits."""
+    sched = FairScheduler(capacity=8)
     log = []
-    t = [await _spawn(sched, log, "U", 0.3),     # U alone: all slots allowed
-         await _spawn(sched, log, "V", 0.3),     # V takes a slot
-         await _spawn(sched, log, "U", 0.3),     # U: 2 of its 3
-         await _spawn(sched, log, "U", 0.3),     # U: 3 of its 3
-         await _spawn(sched, log, "U", 0.05)]    # U's fourth: at the cap 3
+    t = [await _spawn(sched, log, "U", 0.3),     # U alone: all slots
+         await _spawn(sched, log, "V", 0.3),     # V takes a slot: cap 4
+         await _spawn(sched, log, "U", 0.3),     # U: 2 of its 4
+         await _spawn(sched, log, "U", 0.3),     # U: 3 of its 4
+         await _spawn(sched, log, "U", 0.3),     # U: 4 of its 4
+         await _spawn(sched, log, "U", 0.05)]    # U's fifth: at the cap 4
     await asyncio.sleep(STEP * 3)
     snap = sched.snapshot()
     u = next(x for x in snap["users"] if x["user"] == "U")
-    assert u["inflight"] == 3 and u["waiting"] == 1
-    assert snap["parallel_cap"] == 3
+    assert u["inflight"] == 4 and u["waiting"] == 1
+    assert snap["parallel_cap"] == 4
     await asyncio.gather(*t)
-    assert [e[1] for e in log if e[0] == "start"] == ["U", "V", "U", "U", "U"]
+    assert [e[1] for e in log if e[0] == "start"] == ["U", "V", "U", "U", "U", "U"]
 
 
 @pytest.mark.asyncio
-async def test_groups_beyond_the_table_use_its_last_entry():
-    """Three or more groups in the window: the table's last entry (1 slot
-    each) applies - a second group's arrival holds every group's pile-up
-    back at the slots it already holds."""
-    sched = FairScheduler(capacity=4)            # default table 1:0, 2:2, 3:1
+async def test_three_groups_cap_each_at_one():
+    """Three groups in the window: floor(4/3) = 1 slot each - a third
+    group's arrival holds every group's pile-up back at the slot it
+    already holds."""
+    sched = FairScheduler(capacity=4)
     log = []
     t = [await _spawn(sched, log, "U", 0.3),     # U alone: all slots
          await _spawn(sched, log, "V", 0.3),     # V takes a slot
@@ -412,30 +415,21 @@ async def test_groups_beyond_the_table_use_its_last_entry():
     assert [e[1] for e in log if e[0] == "start"] == ["U", "V", "W", "U"]
 
 
-def test_tiers_validation():
-    """The tier table must start at 1 group and hold non-negative caps."""
-    with pytest.raises(ValueError):
-        FairScheduler(parallel_tiers={0: 1})
-    with pytest.raises(ValueError):
-        FairScheduler(parallel_tiers={1: -1})
-
-
 @pytest.mark.asyncio
 async def test_redispatch_refills_idle_slots_when_the_window_expires():
     """The heartbeat case: dispatch also runs when nothing arrives and
     nothing finishes - a window turning quiet with waiters queued and
     slots idle must refill them without waiting for the next event."""
-    sched = FairScheduler(capacity=4, parallel_window_s=0.15,
-                          parallel_tiers={1: 2, 2: 1})
+    sched = FairScheduler(capacity=2, parallel_window_s=0.15)
     log = []
     holder = await _spawn(sched, log, "U", 0.5)  # U holds a slot
-    other = await _spawn(sched, log, "V", 0.05)  # 2nd group: cap drops to 1
+    other = await _spawn(sched, log, "V", 0.05)  # 2nd group: floor(2/2) = 1
     await asyncio.gather(other)
     blocked = await _spawn(sched, log, "U", 0.05)   # crowded: waits
     await asyncio.sleep(0.2)                        # window expires, V gone
     snap = sched.snapshot()
     assert snap["pending"] == 1 and snap["inflight"] == 1
-    assert snap["parallel_cap"] == 2                # quiet again: cap 2
+    assert snap["parallel_cap"] == 2                # quiet again: floor(2/1)
     sched.redispatch()                              # the plugin's heartbeat
     snap = sched.snapshot()
     u = next(x for x in snap["users"] if x["user"] == "U")
@@ -470,10 +464,10 @@ async def test_freed_slot_goes_to_a_slotless_group_before_a_holder_doubles():
 @pytest.mark.asyncio
 async def test_holder_doubles_up_when_no_other_group_waits():
     """The flip side: B holds a slot but queues nothing, so A's second
-    request takes the free slot right away. The window is quiet (two
-    groups requested within it, the limit is 2), and the slot-less-first
-    rule defers doubling only while OTHER groups wait."""
-    sched = FairScheduler(capacity=3)
+    request takes the free slot right away. The window holds two groups
+    (floor(4/2) = 2 slots each), and the slot-less-first rule defers
+    doubling only while OTHER groups wait."""
+    sched = FairScheduler(capacity=4)
     log = []
     t = [await _spawn(sched, log, "A", 0.3),     # A holds a slot
          await _spawn(sched, log, "B", 0.3),     # B holds one, no waiters
@@ -513,16 +507,17 @@ async def test_parked_waiter_does_not_block_doubling_up():
 
 @pytest.mark.asyncio
 async def test_crowded_window_holds_a_group_back_below_capacity():
-    """A table capping every group at one slot holds a pile-up at ONE
-    request even with free capacity: C (a newcomer, ahead in line) takes
-    a slot, U holds the other - U's second and third requests wait while
+    """Three groups active in the window (floor(4/3) = one slot each)
+    holds a pile-up at ONE request even with free capacity: C and W take
+    slots, U holds the other - U's second and third requests wait while
     slots stay free. They start one by one as U's own request finishes
     (slot-less first)."""
-    sched = FairScheduler(capacity=4, parallel_tiers={1: 1})
+    sched = FairScheduler(capacity=4)
     log = []
     t = [await _spawn(sched, log, "C", 0.3),     # newcomer: takes a slot
-         await _spawn(sched, log, "U", 0.2),     # U takes the other slot...
-         await _spawn(sched, log, "U", 0.2),     # ...the second WAITS (crowded)
+         await _spawn(sched, log, "U", 0.2),     # U takes a slot...
+         await _spawn(sched, log, "W", 0.3),     # ...W takes one: 3 groups
+         await _spawn(sched, log, "U", 0.2),     # ...U's second WAITS (cap 1)
          await _spawn(sched, log, "U", 0.2)]     # ...and so does the third
     await asyncio.sleep(STEP * 4)
     snap = sched.snapshot()
@@ -531,7 +526,7 @@ async def test_crowded_window_holds_a_group_back_below_capacity():
     assert u["inflight"] == 1 and u["waiting"] == 2  # held back, not 3
     assert c["inflight"] == 1 and snap["parallel_cap"] == 1
     await asyncio.gather(*t)
-    assert [e[1] for e in log if e[0] == "start"] == ["C", "U", "U", "U"]
+    assert [e[1] for e in log if e[0] == "start"] == ["C", "U", "W", "U", "U"]
 
 
 @pytest.mark.asyncio

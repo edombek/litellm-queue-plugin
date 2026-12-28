@@ -18,7 +18,7 @@ single proxy process, so `--num_workers 1` is mandatory.
 | Models bypassing the queue | `QUEUE_SKIP_MODELS` (wins over `*`) | env |
 | Queue identity (what the FIFO and the parallelism rule apply to) | `QUEUE_GROUP_BY`: `user` (default) / `key` / `session` | env |
 | Parallelism window | `QUEUE_PARALLEL_WINDOW_S` (seconds, default 480): the activity window every request marks its group in; `0` = off | env |
-| Slots per group by active groups | `QUEUE_PARALLEL_TIERS="1:0,2:2,3:1"` (default): groups active within the window -> slots one group may hold; `0` = all slots; more groups than listed use the last entry | env |
+| Slots per group by active groups | `floor(model slots / groups active within the window)`, at least one | derived |
 | Max waiters in the queue | `QUEUE_MAX_PENDING` (default 64) | env |
 | Max wait for a slot, seconds | `QUEUE_WAIT_TIMEOUT` (default 900) | env |
 | Queue position survives client disconnect, seconds | `QUEUE_PARK_TTL` (default 120, 0 = off) | env |
@@ -40,17 +40,13 @@ single proxy process, so `--num_workers 1` is mandatory.
    (`session_id` from request metadata; per-call id when absent).
 1. **Capacity = the model's slots.** Never more than N requests to that
    model's backend at once.
-2. **Parallelism follows the activity window and an explicit tier
-   table.** Every arriving request marks its group inside a sliding
-   window of `QUEUE_PARALLEL_WINDOW_S` seconds (default 480 = 8 min).
-   The number of distinct groups active within the window selects the
-   tier - the slots one group may hold right now:
-   `QUEUE_PARALLEL_TIERS` (default `"1:0,2:2,3:1"`: one group may take
-   **all** the slots, two groups up to 2 each, three or more one each;
-   `0` = all slots; more groups than the table lists use its last
-   entry, fewer use its first). The table is config, never derived from
-   the slot count. `QUEUE_PARALLEL_WINDOW_S=0` switches the window and
-   the tier check off - parallelism is then never capped. Either way a
+2. **Parallelism follows the activity window.** Every arriving request
+   marks its group inside a sliding window of `QUEUE_PARALLEL_WINDOW_S`
+   seconds (default 480 = 8 min). The slots one group may hold right
+   now are `floor(model slots / distinct groups active within the
+   window)`, at least one - the model splits its slots evenly between
+   the active groups. `QUEUE_PARALLEL_WINDOW_S=0` switches the window
+   and the cap off - parallelism is then never capped. Either way a
    group's own requests still start in arrival order (strict FIFO
    inside a group), and rules 3-5 are unchanged: newcomers still stand
    ahead of served users, so other requests keep finding places in the
@@ -74,7 +70,7 @@ single proxy process, so `--num_workers 1` is mandatory.
    the head of the queue among the groups that hold NO slot and have a
    waiting request. Second pass - only when no slot-less group is waiting:
    groups that already hold a request may take another, but only below
-   the tier the activity window allows right now (rule 2). A parked
+   the cap the activity window allows right now (rule 2). A parked
    waiter (client dropped, rule 6) blocks neither pass - not even its
    own group's later requests: the parked place is kept for the retry,
    while the group's live waiters are served meanwhile. Capacity is

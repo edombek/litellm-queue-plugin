@@ -177,14 +177,6 @@ function fmtWin(s) {
   if (s >= 60 && s % 60 === 0) return (s / 60) + "m";
   return s + "s";
 }
-function tiersTxt(t) {
-  // the explicit table, compact: "1->all, 2->2, 3+->1"
-  const ks = Object.keys(t || {}).map(Number).sort((a, b) => a - b);
-  return ks.map((g, i) => {
-    const last = i === ks.length - 1;
-    return g + (last ? "+" : "") + "->" + (t[g] === 0 ? "all" : t[g]);
-  }).join(", ");
-}
 function render(d) {
   const mode = d.group_by || "user";
   document.getElementById("summary").textContent =
@@ -207,8 +199,8 @@ function render(d) {
     const parts = [
       "group by " + lim.group_by,
       lim.parallel_window_s > 0
-        ? "slots per group by groups in " + fmtWin(lim.parallel_window_s)
-          + ": " + tiersTxt(lim.parallel_tiers)
+        ? "slots per group: floor(model slots / groups in "
+          + fmtWin(lim.parallel_window_s) + ")"
         : "parallelism: no cap (window off)",
     ];
     if (d.models.length)
@@ -366,10 +358,10 @@ def _predict(snap: dict, include_parked: bool = False) -> list[tuple[str, int]]:
     """Predict the real start order of the waiting requests.
 
     The queue is a list of USERS and the activity window (rule 2) decides
-    how many slots one group may hold: an explicit tier table maps the
-    number of distinct groups that requested within the window to the
-    slots one group may take (the snapshot carries the cap that is in
-    effect right now). A group at its cap keeps its waiters queued, so
+    how many slots one group may hold: floor(capacity / distinct groups
+    that requested within the window) (the snapshot carries the cap
+    that is in effect right now). A group at its cap keeps its waiters
+    queued, so
     they actually start AFTER the waiters of users queued behind them.
     The simulation replays the dispatch loop on the snapshot in two
     passes - like the dispatcher: first the groups that hold NO slot (in

@@ -43,8 +43,7 @@ Related proxy settings the plugin depends on, but does not own:
 | `QUEUE_MODELS` | `*` | comma-separated model_names to queue; `*` = every model |
 | `QUEUE_SKIP_MODELS` | *(empty)* | comma-separated model_names that bypass the queue (wins over `QUEUE_MODELS`) |
 | `QUEUE_GROUP_BY` | `user` | queue identity: `user` (auth user_id / key identity), `key` (the exact credential, hashed), `session` (`metadata.session_id`; falls back to per-call id) |
-| `QUEUE_PARALLEL_WINDOW_S` | `480` | the activity window in seconds (480 = 8 min): every arriving request marks its group inside it; the number of distinct groups within the window selects the tier. `0` switches the window and the tier check off - parallelism is then never capped |
-| `QUEUE_PARALLEL_TIERS` | `1:0,2:2,3:1` | the explicit tier table, `groups:cap` pairs: groups active within the window -> slots one group may hold (`0` = all slots). More groups than the table lists use its last entry, fewer its first. Never derived from the slot count |
+| `QUEUE_PARALLEL_WINDOW_S` | `480` | the activity window in seconds (480 = 8 min): every arriving request marks its group inside it. Slots one group may hold are `floor(model slots / distinct groups within the window)`, at least one. `0` switches the window and the cap off - parallelism is then never capped |
 | `QUEUE_STUCK_WARN_S` | `900` | a running row held longer than this is flagged above the queue table and warned in the log (with the backend's own state): such a request is usually stuck outside the backend |
 | `QUEUE_MAX_PENDING` | `64` | max waiters per model queue; beyond it - instant 503 |
 | `QUEUE_WAIT_TIMEOUT` | `900` | max seconds a request waits for a slot; then 503 |
