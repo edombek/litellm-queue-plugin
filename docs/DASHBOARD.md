@@ -71,7 +71,7 @@ A column whose every value is blank is not drawn at all.
 | `Passed`: `passed` | how many requests took a slot while this one waited for it |
 | `Strm` | streaming request (`stream: true`) |
 | `Tokens`: `prompt` / `answer` | prompt size and answer length as counted by the backend |
-| `Speed, t/s`: `prefill` / `decode` | how fast the backend read the prompt and wrote the answer; empty for backends that do not report timings (Strata `timings` does) |
+| `Speed, t/s`: `prefill` / `decode` | how fast the backend read the prompt and wrote the answer; empty for backends that do not report timings (Strata `timings` and Fermion `fermion_stats` both do) |
 | `Cache` | % of the prompt the backend took from its own KV cache (a low % means the prompt was re-read in full, which is slower) |
 | `VRAM hit` | % of the model's expert lookups the backend answered straight from graphics memory; `+N% pci` is the share read over the bus instead. Needs `QUEUE_BACKEND_STATS_URL` |
 | `Result` | `done`, or the error text (full text on hover) |

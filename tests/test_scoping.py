@@ -500,6 +500,41 @@ def test_error_rows_carry_no_work_numbers(make_handler):
     assert row["user"] == "g" and row["seconds"] >= 0
 
 
+def test_fermion_stats_captured(make_handler):
+    """Neutrino-2-26B (fermion serve) reports 'fermion_stats' instead of
+    'timings'; the plugin converts it to the same shape so the dashboard
+    shows the same speed columns."""
+    h = make_handler()
+
+    class Resp:
+        usage = {"prompt_tokens": 35, "completion_tokens": 2,
+                 "prompt_tokens_details": {"cached_tokens": 0}}
+        fermion_stats = {
+            "prompt_tokens": 35,
+            "prefill_new_tokens": 35,
+            "cached_tokens": 0,
+            "cache_source": "cold",
+            "restore_ms": 0.0,
+            "completion_tokens": 2,
+            "prefill_s": 0.124,
+            "spec_active": False,
+            "spec_mode": "off",
+            "decode_tok_s": 17.16,
+        }
+
+    r = Resp()
+    assert h._usage_of(r) == {"p": 35, "c": 2, "cached": 0}
+    t = h._timings_of(r)
+    assert t["prompt_per_second"] == pytest.approx(35 / 0.124)
+    assert t["predicted_per_second"] == 17.16
+
+    h._record(("g", time.monotonic(), "model-a", {"user": "g"}), True,
+              usage=h._usage_of(r), timings=h._timings_of(r))
+    e = h.history[0]
+    assert e["spd_pre"] == pytest.approx(35 / 0.124)
+    assert e["spd_dec"] == 17.16
+
+
 def test_backend_timings_captured(make_handler):
     """Strata-style 'timings' (also kept by LiteLLM in model_extra) and
     cached_tokens flow into the history row."""

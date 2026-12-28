@@ -386,17 +386,27 @@ class FairQueueHandler(CustomLogger):
 
     @staticmethod
     def _timings_of(response: Any) -> Optional[dict]:
-        """Backend per-request timings (Strata/llama.cpp 'timings' field).
+        """Backend per-request timings.
 
-        Present on non-stream responses and on the final stream chunk;
-        LiteLLM keeps the unknown field in model_extra.
+        Strata/llama.cpp: the 'timings' field (present on non-stream
+        responses and on the final stream chunk; LiteLLM keeps the unknown
+        field in model_extra).  Fermion serve (Neutrino-2-26B): the
+        'fermion_stats' field, converted to the same prompt_per_second /
+        predicted_per_second shape so the dashboard shows the same numbers.
         """
         t = getattr(response, "timings", None)
         if t is None:
             extra = getattr(response, "model_extra", None)
             if isinstance(extra, dict):
                 t = extra.get("timings")
+        if t is None:
+            fs = getattr(response, "fermion_stats", None)
+            if fs is None and isinstance(getattr(response, "model_extra", None), dict):
+                fs = getattr(response, "model_extra", None).get("fermion_stats")
+            if isinstance(fs, dict):
+                t = _fermion_stats_to_timings(fs)
         return t if isinstance(t, dict) else None
+
 
     @staticmethod
     def _fingerprint(data: dict) -> str:
@@ -939,3 +949,22 @@ async def custom_auth(request: Request, api_key: str):
         user_role=LitellmUserRoles.INTERNAL_USER,
         metadata={"auth_method": "jwt"},
     )
+
+
+def _fermion_stats_to_timings(fs: dict) -> Optional[dict]:
+    """Fermion stats -> the same shape as Strata 'timings'.
+
+    prompt_per_second = new prompt tokens / prefill seconds;
+    predicted_per_second = decode tok/s (already in the backend's units).
+    """
+    prompt_tokens = fs.get("prefill_new_tokens") or fs.get("prompt_tokens")
+    prefill_s = fs.get("prefill_s")
+    decode_tok_s = fs.get("decode_tok_s")
+    try:
+        prompt_per_second = (prompt_tokens / prefill_s) if prefill_s and prefill_s > 0 else None
+    except (TypeError, ZeroDivisionError):
+        prompt_per_second = None
+    return {
+        "prompt_per_second": prompt_per_second,
+        "predicted_per_second": decode_tok_s,
+    }
