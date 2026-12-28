@@ -533,14 +533,17 @@ def create_app(schedulers_provider: Callable[[], dict[str, Any]],
                 "active_groups": snap.get("active_groups", 0),
             })
             rows.extend(_rows(name, sched))
-        # one table for all queues: running first (whatever their model),
-        # then the models' free slots, then the waiters in their predicted
-        # start order (every queued model numbers its own line), parked
-        # positions at the very bottom
-        rank = {"running": 0, "free": 1, "waiting": 2, "parked": 3}
+        # one table for all queues, but never mixed across models: first
+        # the slots, grouped by model (running, then that model's free
+        # slots), then the whole waiting queue at the bottom, likewise
+        # grouped by model (waiters in their predicted start order,
+        # parked positions last within the model)
+        section = {"running": 0, "free": 0, "waiting": 1, "parked": 1}
+        rank = {"running": 0, "free": 1, "waiting": 0, "parked": 1}
         rows.sort(key=lambda r: (
-            rank.get(r["state"], 9),
+            section.get(r["state"], 9),
             r["model"],
+            rank.get(r["state"], 9),
             -r["seconds"] if r["state"] == "running"
             else (r["pos"] if r["pos"] is not None else 9999),
         ))

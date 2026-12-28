@@ -102,9 +102,10 @@ async def test_waiting_rows_in_predicted_start_order():
 
 
 @pytest.mark.asyncio
-async def test_row_order_running_then_numbered_then_parked():
-    """One table for all queues: every running request first (whatever its
-    model), then numbered waiters, parked positions at the very bottom."""
+async def test_row_order_slots_by_model_then_queue():
+    """One table for all queues, but never mixed across models: first the
+    slots grouped by model (running, then free), then the whole waiting
+    queue at the bottom, likewise grouped by model, parked last."""
     first = FairScheduler(capacity=1, park_ttl=60)
     second = FairScheduler(capacity=1, park_ttl=60)
     keep = [asyncio.create_task(first.acquire("alice", {"user": "alice"})),
@@ -168,13 +169,14 @@ async def test_two_models_draw_free_slots_and_number_separately():
     assert [(m["model"], m["capacity"], m["inflight"], m["pending"])
             for m in data["models"]] == [
         ("model-a", 2, 1, 1), ("model-b", 1, 1, 1)]
-    # running across models first, then model-a's single free slot, then
-    # each model's waiters numbered within their own queue
+    # slots grouped by model first (running, then that model's free
+    # slot), then the waiting queue at the bottom, likewise grouped by
+    # model - each model's waiters numbered within their own queue
     assert [(r["model"], r["state"], r["user"], r["pos"])
             for r in data["rows"]] == [
         ("model-a", "running", "alice", None),
-        ("model-b", "running", "bob", None),
         ("model-a", "free", "", None),
+        ("model-b", "running", "bob", None),
         ("model-a", "waiting", "alice", 1),
         ("model-b", "waiting", "dave", 1),
     ]

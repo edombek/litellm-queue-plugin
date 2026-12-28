@@ -39,13 +39,15 @@ the backend's own live state.
 
 ## Live table
 
-Current requests, one list across all queues: **every running request first**
-(whatever model it belongs to - in a quiet activity window one user can hold
-several slots and show several running rows), then that
-model's **free slots**, then the waiters **in predicted start order** (the
-page runs the same ordering logic as the dispatcher, so the prediction is
-not a guess), then parked positions at the bottom. A column whose every
-value is blank is not drawn at all.
+Current requests, one list across all queues, but never mixed across
+models: first the **slots grouped by model** - every running request of
+one model (in a quiet activity window one user can hold several slots
+and show several running rows), then that model's **free slots** - then
+the whole **waiting queue at the bottom**, likewise grouped by model:
+the waiters **in predicted start order** (the page runs the same
+ordering logic as the dispatcher, so the prediction is not a guess),
+parked positions last within their model. A column whose every value is
+blank is not drawn at all.
 
 | Column | Meaning |
 |---|---|
